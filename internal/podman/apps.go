@@ -260,7 +260,8 @@ func (o *operation) outcomeOf(ctx context.Context, applied bool, err error) (app
 	if interruption := o.interruptionBy(ctx, err); interruption != nil {
 		return app.Outcome{}, interruption
 	}
-	return app.Outcome{Result: app.Failed, Reason: app.Printable(reasonOf(ctx, err)), Applied: applied}, nil
+	unknown := !applied && o.order.Action == app.ReplaceSecret && !o.keepsValue(err)
+	return app.Outcome{Result: app.Failed, Reason: app.Printable(reasonOf(ctx, err)), Applied: applied, Unrestored: unknown}, nil
 }
 
 // interruptionBy returns why a failure does not say yet how the operation ends, or nil if it

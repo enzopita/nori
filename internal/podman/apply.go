@@ -36,9 +36,7 @@ func (o *operation) apply(ctx context.Context) (app.Outcome, error) {
 			return app.Outcome{}, err
 		}
 	} else if made, err = o.goOn(ctx, made); err != nil {
-		outcome, err := o.outcomeOf(ctx, false, err)
-		outcome.Unrestored = err == nil && o.order.Action == app.ReplaceSecret && made.Installed
-		return outcome, err
+		return o.outcomeOf(ctx, false, err)
 	}
 	if !made.Replaced {
 		if err := o.replaceAll(ctx, made); err != nil {
@@ -79,14 +77,15 @@ func (o *operation) goOn(ctx context.Context, made Made) (Made, error) {
 	unit, err := readUnit(id)
 	isAsPrepared := err == nil && unit == string(o.unitFor(made.Next)) && len(added) == 0
 	if o.order.Action == app.ReplaceSecret {
-		switch {
-		case isAsPrepared:
+		if isAsPrepared {
 			return made, nil
-		case !made.Installed: // so the one from before is right
-			return made, refuseDrift(ctx, o.order)
-		default:
-			return made, answerError{changedMeanwhileError{o.order.App.FullName(), now.phase != ended}}
 		}
+		if !made.Installed { // so the one from before is right too
+			if err := refuseDrift(ctx, o.order); !errors.Is(err, app.ErrDrift) || !o.wroteUnit() {
+				return made, err
+			}
+		}
+		return made, answerError{changedMeanwhileError{o.order.App.FullName(), now.phase != ended}}
 	}
 	changed, err := compareFiles(id, made.Next)
 	if err != nil {
@@ -110,6 +109,23 @@ func (o *operation) goOn(ctx context.Context, made Made) (Made, error) {
 	return o.notes.Made()
 }
 
+// wroteUnit reports whether the operation can have written the unit that it gives the app. A
+// machine that starts again runs that one, also if the operation did not go on yet.
+func (o *operation) wroteUnit() bool {
+	kept, err := readWritten(o.order.App.ID)
+	return err != nil || kept.Unit.Digest != o.order.Recorded.Digest
+}
+
+// keepsValue reports whether an app surely has the value from before, after the operation that
+// replaces its secret failed. If someone changed the app, nobody knows what it receives.
+func (o *operation) keepsValue(failure error) bool {
+	if errors.Is(failure, app.ErrDrift) || o.wroteUnit() {
+		return false
+	}
+	unit, err := readUnit(o.order.App.ID)
+	return err == nil && unitOf(unit).Digest == o.order.Recorded.Digest
+}
+
 // changedMeanwhileError means that someone changed an app on its machine while the operation
 // that replaces a secret was interrupted.
 type changedMeanwhileError struct {
@@ -122,7 +138,7 @@ func (e changedMeanwhileError) Error() string {
 	if e.runs {
 		is = "runs, and nobody knows with which value"
 	}
-	return fmt.Sprintf("someone changed the app on the machine before it got the new value, so Nori left it as it is. It %s. "+
+	return fmt.Sprintf("someone changed the app on the machine before Nori finished giving it the new value, so Nori left it as it is. It %s. "+
 		"To see what is different, run nori app show %s. To give it the new value, which loses those changes, run nori app apply %[2]s", is, e.app)
 }
 

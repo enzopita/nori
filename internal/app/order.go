@@ -213,8 +213,8 @@ type Outcome struct {
 	// data. If it was applied, they are always there.
 	KeepsVolumes bool `json:"keeps_volumes,omitempty"`
 	// Unrestored says that a change failed, and that the app can still have the unit or the
-	// container of it, because the machine could not give it back what it had. It says the
-	// same of a ReplaceSecret, if the machine left the app as someone changed it meanwhile.
+	// container of it, because the machine could not give it back what it had. If a
+	// ReplaceSecret failed, it says that nobody knows which value of the secret the app has.
 	Unrestored bool `json:"unrestored,omitempty"`
 	// DataFolders are the ones where the image keeps data, and where the order had no
 	// volume. The agent created the DataVolume of each one, if the volumes are there.

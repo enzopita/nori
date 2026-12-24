@@ -161,13 +161,7 @@ func TestInterruptedReplacementKeepsWhatSomeoneChanged(t *testing.T) {
 				if got := i.web.valuesInPodman(); !slices.Contains(got, secretValue) || !slices.Contains(got, newSecretValue) {
 					t.Errorf("the machine has the values %q, want the one from before and the new one", got)
 				}
-				watched := i.admin.nori("", "operation", "watch", whole.ID)
-				if watched.exitCode != exitNotDone {
-					t.Errorf("operation watch exited with %d, want %d", watched.exitCode, exitNotDone)
-				}
-				if want := "web on web: outdated. Nobody knows which value it has until someone applies it again: nori app apply blog/web"; !strings.Contains(watched.stderr, want) {
-					t.Errorf("operation watch printed %q, want it to say %q", watched.stderr, want)
-				}
+				i.admin.checkWatchSays(whole.ID, saysNoValue)
 				i.checkOutdated("blog/web", "PASSWORD")
 
 				i.admin.changed("apply", "blog/web")
@@ -193,51 +187,145 @@ func TestInterruptedReplacementKeepsWhatSomeoneChanged(t *testing.T) {
 	}
 }
 
-// The unit from before is the right one until the operation wrote another one, and nobody can
-// have the new value yet.
-func TestReplacementInterruptedBeforeTheAppHasItsUnit(t *testing.T) {
+// What Nori says of the value that an outdated app has.
+const (
+	saysOldValue = "web on web: outdated. It has the value from before until someone applies it again: nori app apply blog/web"
+	saysNoValue  = "web on web: outdated. Nobody knows which value it has until someone applies it again: nori app apply blog/web"
+)
+
+// checkWatchSays checks what nori prints of an operation that did not do all that it should.
+func (c *computer) checkWatchSays(operation, want string) {
+	c.t.Helper()
+	watched := c.nori("", "operation", "watch", operation)
+	if watched.exitCode != exitNotDone {
+		c.t.Errorf("operation watch exited with %d, want %d", watched.exitCode, exitNotDone)
+	}
+	if !strings.Contains(watched.stderr, want) {
+		c.t.Errorf("operation watch printed %q, want it to say %q", watched.stderr, want)
+	}
+}
+
+// holdsNetworks makes Podman wait when it has to list the networks, which Nori asks right
+// before it writes a unit, until the test calls release.
+func (c *computer) holdsNetworks() (waits func() bool, release func()) {
+	c.t.Helper()
+	release = c.breaksPodmanFor(`network\ ls\ *`, `/bin/touch "$HOME/network-ls-waits"; while [ -e "$HOME/podman.sh" ]; do sleep 0.02; done`)
+	return func() bool {
+		_, err := os.Stat(filepath.Join(c.home, "network-ls-waits"))
+		return err == nil
+	}, release
+}
+
+// The unit from before is right until systemd stops the app. But a machine that starts again
+// runs the new one as soon as it is on the disk.
+func TestReplacementInterruptedBeforeTheAppStops(t *testing.T) {
 	t.Parallel()
+	beforeUnit := func(web *computer) (waits func() bool, release func()) { return web.holdsNetworks() }
+	beforeReload := func(web *computer) (waits func() bool, release func()) {
+		release = web.makesSystemd("reloads-held")
+		return func() bool { return web.systemd().makesWait("reloads-held") }, release
+	}
+	edits := editsMeanwhile["edited the unit"]
+	const isDifferent, isUnfinished = "the app is not as Nori recorded it, so nothing changed", "someone changed the app on the machine before Nori finished giving it the new value"
 	for name, test := range map[string]struct {
-		happens        func(web *computer, id, before string)
-		result, reason string
-		drift, values  []string
+		holds   func(web *computer) (waits func() bool, release func())
+		reboots bool
+		happens func(web *computer, id, before string)
+		reason  string // of the failure, or empty if there is none
 	}{
-		"nothing happened":                     {func(*computer, string, string) {}, "updated", "", []string{}, []string{newSecretValue}},
-		"the machine has the unit from before": {editsMeanwhile["put the unit back"], "updated", "", []string{}, []string{newSecretValue}},
-		"someone edited the unit": {
-			editsMeanwhile["edited the unit"], "outdated", "the app is not as Nori recorded it, so nothing changed", []string{"unit-changed"}, []string{secretValue, newSecretValue},
-		},
+		"before it wrote the unit":                                 {beforeUnit, false, nil, ""},
+		"before it wrote the unit, which someone edited":           {beforeUnit, false, edits, isDifferent},
+		"before systemd read the unit":                             {beforeReload, false, nil, ""},
+		"before systemd read the unit, and the one before is back": {beforeReload, false, editsMeanwhile["put the unit back"], ""},
+		"before systemd read the unit, which someone edited":       {beforeReload, false, edits, isUnfinished},
+		"by a restart of the machine":                              {beforeReload, true, nil, ""},
+		"by a restart of the machine, and someone edited the unit": {beforeReload, true, edits, isUnfinished},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)
 			created := i.hasEditableApp()
 			before := i.web.unitOfApp(created.ID)
-			release := i.web.makesSystemd("reloads-held")
+			waits, release := test.holds(i.web)
 			whole := i.admin.startsReplacement()
-			waitUntil(t, "systemd reads the units", func() bool { return i.web.systemd().makesWait("reloads-held") })
+			waitUntil(t, "the machine waits", waits)
 			kill(i.agent.cmd)
 			<-i.agent.exited
-			release()
-			test.happens(i.web, created.ID, before)
+			if test.reboots {
+				i.web.restartsMachine(release)
+			} else {
+				release()
+			}
+			if test.happens != nil {
+				test.happens(i.web, created.ID, before)
+			}
 
 			i.web.startAgent("agent")
 			o := i.admin.ended(whole.ID)
-			if got := o.results()["web"]; got != test.result {
-				t.Errorf("the part of web has %q (%s), want %q", got, o.Reason, test.result)
-			}
-			if !strings.Contains(o.Reason, test.reason) {
-				t.Errorf("the reason is %q, want it to say %q", o.Reason, test.reason)
-			}
 			now := i.admin.appNow()
 			if now.State != "healthy" {
 				t.Errorf("the app is %s, want healthy", now.State)
 			}
-			if got := kindsOf(now.Drift); !slices.Equal(got, test.drift) {
-				t.Errorf("the app has the drift %q, want %q", got, test.drift)
+			drift, values := []string{}, []string{newSecretValue}
+			if test.reason != "" {
+				drift, values = []string{"unit-changed"}, []string{secretValue, newSecretValue}
+				if got := o.results()["web"]; got != "outdated" {
+					t.Errorf("the part of web has %q, want outdated", got)
+				}
+				if !strings.Contains(o.Reason, test.reason) {
+					t.Errorf("the reason is %q, want it to say %q", o.Reason, test.reason)
+				}
+				i.admin.checkWatchSays(whole.ID, saysNoValue)
+			} else if o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 			}
-			if got := i.web.valuesInPodman(); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(test.values))) {
-				t.Errorf("the machine has the values %q, want %q", got, test.values)
+			if got := kindsOf(now.Drift); !slices.Equal(got, drift) {
+				t.Errorf("the app has the drift %q, want %q", got, drift)
+			}
+			if got := i.web.valuesInPodman(); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(values))) {
+				t.Errorf("the machine has the values %q, want %q", got, values)
+			}
+		})
+	}
+}
+
+// Nothing interrupts it, and something fails once.
+func TestFailedReplacementNamesTheValueOnlyIfItIsSure(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		breaks       func(web *computer) (repair func())
+		reason, says string
+	}{
+		"Podman does not list the networks": {
+			func(web *computer) func() {
+				return web.breaksPodmanFor(`network\ ls\ *`, failsWith("Error: database is locked", 125))
+			}, "database is locked", saysOldValue,
+		},
+		"nobody can write the unit": {(*computer).keepsUnitsAsTheyAre, "permission denied", saysOldValue},
+		"systemd reads no unit": { // which is on the disk
+			func(web *computer) func() { return web.makesSystemd("reloads-fail") }, "Failed to reload daemon", saysNoValue,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.hasEditableApp()
+			repair := test.breaks(i.web)
+			whole := i.admin.startsReplacement()
+			o := i.admin.ended(whole.ID)
+			repair()
+			if got := o.results()["web"]; got != "outdated" {
+				t.Errorf("the part of web has %q, want outdated", got)
+			}
+			if !strings.Contains(o.Reason, test.reason) {
+				t.Errorf("the reason is %q, want it to say %q", o.Reason, test.reason)
+			}
+			i.admin.checkWatchSays(whole.ID, test.says)
+
+			i.admin.changed("apply", "blog/web")
+			i.checkOutdated("blog/web")
+			if got := i.web.variablesInSecrets(created.ID)["A"]; got != newSecretValue {
+				t.Errorf("once it is applied again, the app receives %q, want the new value", got)
 			}
 		})
 	}
