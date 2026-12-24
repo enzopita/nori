@@ -213,12 +213,16 @@ func (o *operation) replaceAll(ctx context.Context, made Made) error {
 	return o.notes.Keep(func(m *Made) { m.Replaced = true })
 }
 
+// errSlowStop means that systemd did not say in time that it stopped an app.
+var errSlowStop = errors.New("the app did not stop in time")
+
 // replaceUnit replaces the unit of an app and what someone added to it. The app gets the
 // network of its project too, which goes with the last unit that uses it.
 //
 // If the operation did this before an interruption, the app can run what someone changed, so
 // it stops first. Another interruption then leaves either something that shows that the app is
-// not as prepared, or an app that only has to start.
+// not as prepared, or an app that only has to start. The other apps wait meanwhile, so one that
+// takes long to stop fails this, and systemd goes on stopping it.
 func (o *operation) replaceUnit(ctx context.Context, made Made) error {
 	o.apps.reserving.Lock()
 	defer o.apps.reserving.Unlock()
@@ -229,7 +233,14 @@ func (o *operation) replaceUnit(ctx context.Context, made Made) error {
 		return err
 	}
 	if made.Installed {
-		if err := stopForGood(ctx, o.order.App.ID); err != nil {
+		err := inCheckLimit(ctx, func(ctx context.Context) error {
+			err := stopForGood(ctx, o.order.App.ID)
+			if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return errSlowStop
+			}
+			return err
+		})
+		if err != nil {
 			return err
 		}
 	}

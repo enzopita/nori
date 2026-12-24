@@ -154,3 +154,32 @@ func TestInterruptedRestartEndsWithoutAUnit(t *testing.T) {
 		})
 	}
 }
+
+// Whoever gives the app its unit again keeps every other app of the machine from getting one.
+func TestAppThatDoesNotStopIsNotInTheWayOfOthers(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.hasEditableApp()
+	operation := stopsWhile["while the new container was not ready"](i, created.ID, func() string {
+		return readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait").ID
+	})
+	i.web.editsUnit(created.ID, "LEVEL=info", "LEVEL=hunter2")
+	i.web.asksSystemd("start", created.ID)
+	release := i.web.makesSystemd("stops-held")
+	i.web.startAgent("agent")
+	waitUntil(t, "systemd stops the app", func() bool { return i.web.systemd().makesWait("stops-held") })
+
+	i.admin.createdApp("blog/other")
+	i.admin.waitForReason(operation, "the app did not stop in time")
+	if unit := i.web.unitOfApp(created.ID); !strings.Contains(unit, "LEVEL=hunter2") {
+		t.Errorf("until the app stops, its unit is\n%s\nwant what someone changed", unit)
+	}
+	release()
+	i.web.waitForRecord(operation, `"closed":true`)
+	if o := i.admin.operation(operation); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if now := i.admin.appNow(); len(now.Drift) != 0 {
+		t.Errorf("the app has the drift %+v, want none", now.Drift)
+	}
+}
