@@ -57,7 +57,9 @@ func States(ctx context.Context, recorded app.Recorded) (app.Statuses, error) {
 		return nil, err
 	}
 	drift, err := findDrift(ctx, recorded, seen, containers)
-	if err != nil {
+	if _, isUnread := errors.AsType[unreadUnitError](err); isUnread {
+		slog.Warn("cannot read the unit of an app, so it counts as changed", "error", err)
+	} else if err != nil {
 		return nil, err
 	}
 	for id, differences := range drift {

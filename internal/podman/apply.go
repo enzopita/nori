@@ -75,6 +75,9 @@ func (o *operation) goOn(ctx context.Context, made Made) (Made, error) {
 		return made, err
 	}
 	unit, err := readUnit(id)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return made, err
+	}
 	isAsPrepared := err == nil && unit == string(o.unitFor(made.Next)) && len(added) == 0
 	if o.order.Action == app.ReplaceSecret {
 		if isAsPrepared {

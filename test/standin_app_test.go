@@ -135,7 +135,7 @@ func (s systemd) reloadApps() error {
 	}
 	for _, unit := range units {
 		content, err := os.ReadFile(unit)
-		if errors.Is(err, fs.ErrNotExist) { // Quadlet goes on with the others too
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) { // Quadlet goes on with the others too
 			continue
 		}
 		if err != nil {

@@ -3,7 +3,7 @@ package podman
 import (
 	"context"
 	"errors"
-	"log/slog"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,13 +14,17 @@ import (
 
 // findDrift returns what is not as the server recorded it in each app that has something
 // like that. How systemd sees each of the apps is in seen, and what compareContainers found
-// is in containers. It changes nothing.
+// is in containers. It changes nothing. A unit that Nori cannot read counts as changed, and
+// then this also returns an unreadUnitError.
 func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appearance, containers map[string]app.Drift) (map[string][]app.Drift, error) {
 	drift := map[string][]app.Drift{}
 	stops := false
+	var unread error
 	for _, id := range slices.Sorted(maps.Keys(recorded)) {
 		found, err := compareUnit(id, recorded[id], seen[id])
-		if err != nil {
+		if _, isUnread := errors.AsType[unreadUnitError](err); isUnread {
+			unread = err
+		} else if err != nil {
 			return nil, err
 		}
 		if different, ok := containers[id]; ok {
@@ -35,12 +39,18 @@ func findDrift(ctx context.Context, recorded app.Recorded, seen map[string]appea
 	if stops && interrupted(ctx) {
 		return nil, ErrInterrupted
 	}
-	return drift, nil
+	return drift, unread
 }
+
+// unreadUnitError means that Nori could not read the unit of an app at that moment, or that
+// someone keeps it from that.
+type unreadUnitError struct{ error }
+
+func (e unreadUnitError) Unwrap() error { return e.error }
 
 // compareUnit returns how the unit of an app, the config files that it names, and whether
 // the app runs, are not as the server recorded them. It leaves room for what is different
-// in the container.
+// in the container. It returns errors as findDrift does.
 func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Drift, error) {
 	path, err := unitPath(appID)
 	if err != nil {
@@ -50,11 +60,12 @@ func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Drift, 
 	exists := !errors.Is(err, os.ErrNotExist)
 	unit := unitOf(string(content))
 	var found []app.Drift
+	var unread error
 	switch {
 	case !exists:
 		found = append(found, app.Drift{Kind: app.UnitMissing, File: path})
 	case err != nil: // Nori gave the app one that it can read
-		slog.Warn("cannot read the unit of an app, so someone changed it", "app", appID, "error", err)
+		unread = unreadUnitError{fmt.Errorf("cannot read the unit of the app: %w", err)}
 		found = append(found, app.Drift{Kind: app.UnitChanged, File: path})
 	case unit.Digest != recorded.Digest:
 		kept, err := readWritten(appID)
@@ -89,7 +100,7 @@ func compareUnit(appID string, recorded app.Unit, now appearance) ([]app.Drift, 
 	case exists && unit.Digest == recorded.Digest && unit.Starts != recorded.Starts:
 		found = append(found, app.Drift{Kind: app.UnitChanged, File: path, Options: []string{"WantedBy"}})
 	}
-	return found[:min(len(found), app.MaxDrift-1)], nil
+	return found[:min(len(found), app.MaxDrift-1)], unread
 }
 
 // additionsTo returns the files that change how an app runs, besides its unit: the ones that

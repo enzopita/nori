@@ -19,6 +19,26 @@ func (c *computer) waitForReason(operation, reason string) {
 	}
 }
 
+// hidesUnits makes the machine refuse to read the units of its apps until the test calls undo.
+func (c *computer) hidesUnits() (undo func()) {
+	c.t.Helper()
+	units, err := filepath.Glob(c.unitPath("*"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	allow := func(mode os.FileMode) {
+		c.t.Helper()
+		for _, unit := range units {
+			if err := os.Chmod(unit, mode); err != nil {
+				c.t.Fatal(err)
+			}
+		}
+	}
+	allow(0)
+	c.t.Cleanup(func() { allow(0o600) })
+	return func() { allow(0o600) }
+}
+
 // keepsRecordAsItIs makes the machine refuse to write down how far an operation is until the
 // test calls undo.
 func (c *computer) keepsRecordAsItIs(operation string) (undo func()) {
@@ -63,9 +83,11 @@ func TestInterruptedOperationGoesOnOnceTheMachineAnswers(t *testing.T) {
 		"an apply, and Podman does not list the networks": {applies, func(web *computer) func() {
 			return web.breaksPodmanFor(`network\ ls\ *`, failsWith("Error: database is locked", 125))
 		}, "database is locked", true},
-		"a change, and systemd reads no unit":          {changes, makesSystemd("reloads-fail"), unread, false},
-		"a change, and systemd does not say how it is": {changes, makesSystemd("checks-fail"), unasked, false},
-		"a change, and nobody can write the unit":      {changes, (*computer).keepsUnitsAsTheyAre, "permission denied", false},
+		"a replaced secret, and nobody can read the unit": {replaces, (*computer).hidesUnits, "cannot read the unit of the app", false},
+		"an apply, and nobody can read the unit":          {applies, (*computer).hidesUnits, "cannot read the unit of the app", false},
+		"a change, and systemd reads no unit":             {changes, makesSystemd("reloads-fail"), unread, false},
+		"a change, and systemd does not say how it is":    {changes, makesSystemd("checks-fail"), unasked, false},
+		"a change, and nobody can write the unit":         {changes, (*computer).keepsUnitsAsTheyAre, "permission denied", false},
 		"a restart, and systemd does not say how it is": {
 			starts("restart", "blog/web"), makesSystemd("checks-fail"), unasked, false,
 		},
@@ -416,6 +438,23 @@ func TestCreationEndsWithWhatItsLastHealthCheckFound(t *testing.T) {
 
 	if o, want := admin.ended(operation), "its health check did not pass within 3s"; !strings.Contains(o.Reason, want) {
 		t.Errorf("the operation has %s (%s), want it to say %q", o.Result, o.Reason, want)
+	}
+}
+
+// The unit is as Nori wrote it, and nobody changed it.
+func TestChangeOfAnAppWithAUnitThatNobodyCanReadIsNoDrift(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.hasEditableApp()
+	release := i.web.holdsDownloads()
+	operation := readJSON[appOperation](i.admin, "app", "change", "blog/web", "--image", "nginx:1.30", "--no-wait").ID
+	i.admin.waitForStep(operation, "downloading")
+	repair := i.web.hidesUnits()
+	release()
+	o := i.admin.ended(operation)
+	repair()
+	if want := "cannot read the unit of the app"; o.Result != "failed" || !strings.Contains(o.Reason, want) {
+		t.Errorf("the operation has %s (%s), want failed, because of %q", o.Result, o.Reason, want)
 	}
 }
 
