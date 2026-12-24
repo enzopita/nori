@@ -21,102 +21,90 @@ import (
 // as Nori recorded it, and there is nothing to go back to: if it does not become ready,
 // systemd goes on trying.
 func (o *operation) apply(ctx context.Context) (app.Outcome, error) {
-	made, err := o.notes.Made()
-	if err != nil {
-		return app.Outcome{}, err
-	}
-	if !made.isPrepared() {
+	if !o.made.isPrepared() {
 		if err := o.prepareAgain(ctx); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
 			return o.outcomeOf(ctx, false, withCleanup(err, clearAgain(ctx, o.order)))
 		}
-		if made, err = o.notes.Made(); err != nil {
-			return app.Outcome{}, err
-		}
-	} else if made, err = o.goOn(ctx, made); err != nil {
+	} else if err := o.goOn(ctx); err != nil {
 		return o.outcomeOf(ctx, false, err)
 	}
-	if !made.Replaced {
-		if err := o.replaceAll(ctx, made); err != nil {
+	if !o.made.Replaced {
+		if err := o.replaceAll(ctx); err != nil {
 			return o.outcomeOf(ctx, false, err)
 		}
 	}
+	var err error
 	if !o.order.Stopped {
 		err = o.startUnit(ctx, o.order.Document.ReadyTimeout)
 	}
-	made, readErr := o.notes.Made()
-	if readErr != nil {
-		return app.Outcome{}, readErr
-	}
 	// If systemd never took the start, nothing brings an app to the new value of a secret but
 	// applying it again.
-	applied := err == nil || o.order.Action != app.ReplaceSecret || !made.Tried.IsZero()
+	applied := err == nil || o.order.Action != app.ReplaceSecret || !o.made.Tried.IsZero()
 	outcome, err := o.outcomeOf(ctx, applied, err)
 	if err != nil || !applied {
 		return outcome, err
 	}
-	cleanBefore(ctx, o.order, made.Next)
-	return made.withImage(outcome), nil
+	cleanBefore(ctx, o.order, o.made.Next)
+	return o.made.withImage(outcome), nil
 }
 
-// goOn returns from where apply goes on after an interruption, in which someone can have
-// changed the app. If its unit is the one that the operation prepared, that is where it was.
+// goOn is what apply does first after an interruption, in which someone can have changed the
+// app. If its unit is the one that the operation prepared, apply goes on from where it was.
 // systemd reads the units again before that, because it starts what it read last.
 //
 // If not, whoever applied the app again asked for what the server recorded, so the app gets
 // everything again. Whoever replaced a secret asked only for another value, so this fails, and
 // the app stays as that person left it.
-func (o *operation) goOn(ctx context.Context, made Made) (Made, error) {
+func (o *operation) goOn(ctx context.Context) error {
 	id := o.order.App.ID
 	if _, err := systemd.Control(ctx, "daemon-reload"); err != nil {
-		return made, err
+		return err
 	}
 	now, err := look(ctx, id)
 	if err != nil {
-		return made, err
+		return err
 	}
 	added, err := additionsTo(id, now)
 	if err != nil {
-		return made, err
+		return err
 	}
 	unit, err := readUnit(id)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return made, err
+		return err
 	}
-	isAsPrepared := err == nil && unit == string(o.unitFor(made.Next)) && len(added) == 0
+	isAsPrepared := err == nil && unit == string(o.unitFor(o.made.Next)) && len(added) == 0
 	if o.order.Action == app.ReplaceSecret {
 		if isAsPrepared {
-			return made, nil
+			return nil
 		}
-		if !made.Installed { // so the one from before is right too
+		if !o.made.Installed { // so the one from before is right too
 			if err := refuseDrift(ctx, o.order); !errors.Is(err, app.ErrDrift) || !o.wroteUnit() {
-				return made, err
+				return err
 			}
 		}
-		return made, answerError{changedMeanwhileError{o.order.App.FullName(), now.phase != ended}}
+		return answerError{changedMeanwhileError{o.order.App.FullName(), now.phase != ended}}
 	}
-	changed, err := compareFiles(id, made.Next)
+	changed, err := compareFiles(id, o.made.Next)
 	if err != nil {
-		return made, err
+		return err
 	}
 	if isAsPrepared && len(changed) == 0 {
-		return made, nil
+		return nil
 	}
-	if made.Installed { // otherwise, replaceAll does the rest
+	if o.made.Installed { // otherwise, replaceAll does the rest
 		slog.Warn("someone changed an app while its operation was interrupted, so the app gets everything again", "app", id, "operation", o.order.Operation)
 		if err := o.findFirstAttempt(ctx, given); err != nil { // so that the app does not get its time again
-			return made, err
+			return err
 		}
-		if err := o.replaceUnit(ctx, made); err != nil {
-			return made, err
+		if err := o.replaceUnit(ctx); err != nil {
+			return err
 		}
 	}
-	if _, err := writeFiles(o.order); err != nil {
-		return made, err
-	}
-	return o.notes.Made()
+	_, err = writeFiles(o.order)
+	return err
 }
 
 // wroteUnit reports whether the operation can have written the unit that it gives the app. A
@@ -184,7 +172,7 @@ func (o *operation) prepareAgain(ctx context.Context) error {
 			return err
 		}
 	}
-	return o.notes.Keep(func(m *Made) {
+	return o.keep(func(m *Made) {
 		prepared.keepIn(m)
 		m.Next = string(next)
 	})
@@ -218,12 +206,12 @@ func clearAgain(ctx context.Context, order app.Order) error {
 // replaceAll gives a prepared app its unit again, and ends the container that it has. Once
 // systemd stopped the app, nothing that Podman cannot do keeps it from starting again, also
 // if an interruption came before the operation wrote that down.
-func (o *operation) replaceAll(ctx context.Context, made Made) error {
-	if made.Installed { // before an interruption, so the app can be stopped already
+func (o *operation) replaceAll(ctx context.Context) error {
+	if o.made.Installed { // before an interruption, so the app can be stopped already
 		if err := refuseFoundContainerOfOthers(ctx, o.order.App.ID); err != nil {
 			return err
 		}
-	} else if err := o.replaceUnit(ctx, made); err != nil {
+	} else if err := o.replaceUnit(ctx); err != nil {
 		return err
 	}
 	if err := stopUnit(ctx, o.order.App.ID); err != nil {
@@ -236,7 +224,7 @@ func (o *operation) replaceAll(ctx context.Context, made Made) error {
 		}
 		slog.Warn("could not remove what is left of the containers of an app, which its next start does", "app", o.order.App.ID, "error", err)
 	}
-	return o.notes.Keep(func(m *Made) { m.Replaced = true })
+	return o.keep(func(m *Made) { m.Replaced = true })
 }
 
 // errSlowStop means that systemd did not say in time that it stopped an app.
@@ -249,7 +237,7 @@ var errSlowStop = errors.New("the app did not stop in time")
 // it stops first. Another interruption then leaves either something that shows that the app is
 // not as prepared, or an app that only has to start. The other apps wait meanwhile, so one that
 // takes long to stop fails this, and systemd goes on stopping it.
-func (o *operation) replaceUnit(ctx context.Context, made Made) error {
+func (o *operation) replaceUnit(ctx context.Context) error {
 	o.apps.reserving.Lock()
 	defer o.apps.reserving.Unlock()
 	if err := o.notes.Begin(app.Stopping); err != nil {
@@ -258,7 +246,7 @@ func (o *operation) replaceUnit(ctx context.Context, made Made) error {
 	if err := reserve(ctx, o.order.App, true); err != nil {
 		return err
 	}
-	if made.Installed {
+	if o.made.Installed {
 		err := inCheckLimit(ctx, func(ctx context.Context) error {
 			err := stopForGood(ctx, o.order.App.ID)
 			if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -273,8 +261,8 @@ func (o *operation) replaceUnit(ctx context.Context, made Made) error {
 	if err := dropAdditions(ctx, o.order.App.ID); err != nil {
 		return err
 	}
-	if err := writeUnit(ctx, o.order.App.ID, o.unitFor(made.Next)); err != nil {
+	if err := writeUnit(ctx, o.order.App.ID, o.unitFor(o.made.Next)); err != nil {
 		return err
 	}
-	return o.notes.Keep(func(m *Made) { m.Installed = true })
+	return o.keep(func(m *Made) { m.Installed = true })
 }

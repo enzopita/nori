@@ -82,19 +82,27 @@ type operation struct {
 	order        app.Order
 	confidential app.Confidential
 	notes        Notes
+	made         Made // as the notes have it, which only keep and beginStart change
 	goesOn       bool // after an interruption that came once it was underway
+}
+
+// keep changes what the operation made, once the notes have that.
+func (o *operation) keep(change func(*Made)) error {
+	made := o.made
+	change(&made)
+	if err := o.notes.Keep(made); err != nil {
+		return err
+	}
+	o.made = made
+	return nil
 }
 
 // CarryOut does what an order says, which was checked. It fails only if something
 // interrupted it, or keeps it from going on now. Doing the same order again then goes on from
-// what the notes say, or from the beginning if that changes nothing. It leaves nothing of what is
+// what it made until then, or from the beginning if that changes nothing. It leaves nothing of what is
 // confidential, which the order needs only to begin.
-func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (app.Outcome, error) {
-	made, err := notes.Made()
-	if err != nil {
-		return app.Outcome{}, err
-	}
-	o := &operation{a, order, confidential, notes, made.isUnderway()}
+func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.Confidential, made Made, notes Notes) (app.Outcome, error) {
+	o := &operation{a, order, confidential, notes, made, made.isUnderway()}
 	if order.Recorded != nil {
 		if err := o.checkRecorded(ctx); err != nil {
 			return o.outcomeOf(ctx, false, err)
@@ -104,12 +112,9 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 	if err != nil || !order.Action.KeepsApp() || !outcome.Applied && order.Recorded == nil {
 		return outcome, err
 	}
-	if made, err = notes.Made(); err != nil {
-		return app.Outcome{}, err
-	}
 	// What runs after a change that could not go back can be the container of the change.
-	if outcome.Applied || made.Failure == "" || made.Restored {
-		keepContainer(ctx, order.App.ID, made.gaveContainer(outcome.Applied))
+	if outcome.Applied || o.made.Failure == "" || o.made.Restored {
+		keepContainer(ctx, order.App.ID, o.made.gaveContainer(outcome.Applied))
 	}
 	if outcome.Applied {
 		if err := acceptImages(order.App.ID); err != nil {
@@ -134,9 +139,8 @@ func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.C
 // the order changes anything. The server looked too, but someone can change the app
 // between both.
 func (o *operation) checkRecorded(ctx context.Context) error {
-	made, err := o.notes.Made()
-	if err != nil || made.Checked {
-		return err
+	if o.made.Checked {
+		return nil
 	}
 	if err := refuseDrift(ctx, o.order); err != nil {
 		return err
@@ -160,7 +164,7 @@ func (o *operation) checkRecorded(ctx context.Context) error {
 			return err
 		}
 	}
-	return o.notes.Keep(func(m *Made) { m.Checked = true })
+	return o.keep(func(m *Made) { m.Checked = true })
 }
 
 // refuseDrift fails if the app of an order is not as the server recorded it at this
@@ -278,11 +282,7 @@ func (o *operation) interruptionBy(ctx context.Context, failure error) error {
 	if _, isAnswer := errors.AsType[answerError](failure); isAnswer {
 		return nil
 	}
-	made, err := o.notes.Made()
-	if err != nil {
-		return err
-	}
-	if !o.goesOn && !made.canHaveStopped(o.order) {
+	if !o.goesOn && !o.made.canHaveStopped(o.order) {
 		return nil
 	}
 	limit, err := time.ParseDuration(stuckLimit)
@@ -316,11 +316,7 @@ func interrupted(ctx context.Context) bool {
 // stays stopped, also when the machine starts again. In an import, it also exists without
 // having started, if Made.Unmet says why.
 func (o *operation) create(ctx context.Context) (app.Outcome, error) {
-	made, err := o.notes.Made()
-	if err != nil {
-		return app.Outcome{}, err
-	}
-	if !made.isPrepared() {
+	if !o.made.isPrepared() {
 		if err := o.prepare(ctx); err != nil {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
@@ -328,14 +324,12 @@ func (o *operation) create(ctx context.Context) (app.Outcome, error) {
 			o.apps.letGoImage(o.order)
 			return o.outcomeOf(ctx, false, withCleanup(err, o.apps.clear(ctx, o.order)))
 		}
-		if made, err = o.notes.Made(); err != nil {
-			return app.Outcome{}, err
-		}
 	}
 	o.apps.letGoImage(o.order)
-	if made.Unmet != "" {
-		return createdOnly(made, made.Unmet), nil
+	if o.made.Unmet != "" {
+		return createdOnly(o.made, o.made.Unmet), nil
 	}
+	var err error
 	if o.order.Document.Job {
 		err = o.runJob(ctx)
 	} else {
@@ -345,7 +339,7 @@ func (o *operation) create(ctx context.Context) (app.Outcome, error) {
 		}
 	}
 	if o.order.Import != "" && errors.Is(err, ErrNeverStarted) {
-		return createdOnly(made, errImportCancelled.Error()), nil
+		return createdOnly(o.made, errImportCancelled.Error()), nil
 	}
 	outcome, interruption := o.outcomeOf(ctx, true, err)
 	if interruption != nil {
@@ -356,7 +350,7 @@ func (o *operation) create(ctx context.Context) (app.Outcome, error) {
 			slog.Error("could not stop an app that did not become ready", "app", o.order.App.ID, "error", err)
 		}
 	}
-	return made.withImage(outcome), nil
+	return o.made.withImage(outcome), nil
 }
 
 // createdOnly is how the creation of an app ended that did not start it, for a reason.
@@ -389,7 +383,7 @@ func (o *operation) prepare(ctx context.Context) error {
 	if err := writeUnit(ctx, o.order.App.ID, content); err != nil {
 		return err
 	}
-	return o.notes.Keep(prepared.keepIn)
+	return o.keep(prepared.keepIn)
 }
 
 // errNoNewerImage means that the app of an order to update its image has the newest one.
@@ -479,7 +473,7 @@ func (o *operation) imageFor(ctx context.Context) (image, error) {
 	if err != nil {
 		return image{}, err
 	}
-	if err := o.notes.Keep(func(m *Made) { m.ImageID = got.id }); err != nil {
+	if err := o.keep(func(m *Made) { m.ImageID = got.id }); err != nil {
 		return image{}, err
 	}
 	return got, nil
@@ -545,11 +539,7 @@ func (a *Apps) clear(ctx context.Context, order app.Order) error {
 // goes on trying.
 func (o *operation) start(ctx context.Context) (applied bool, err error) {
 	appID := o.order.App.ID
-	made, err := o.notes.Made()
-	if err != nil {
-		return false, err
-	}
-	if made.CanStart { // then the operation can have stopped the app, before an interruption too
+	if o.made.CanStart { // then the operation can have stopped the app, before an interruption too
 		err = refuseFoundContainerOfOthers(ctx, appID)
 	} else {
 		err = refuseContainerOfOthers(ctx, appID)
@@ -587,7 +577,7 @@ func (o *operation) start(ctx context.Context) (applied bool, err error) {
 	if now.phase == running {
 		return true, o.checkUntilReady(ctx, o.order.ReadyTimeout)
 	}
-	if now.phase == waiting && made.Began.IsZero() {
+	if now.phase == waiting && o.made.Began.IsZero() {
 		if err := stopUnit(ctx, appID); err != nil { // or its next failure would wait for longer
 			return true, err
 		}
@@ -619,11 +609,7 @@ func (o *operation) stop(ctx context.Context) (applied bool, err error) {
 // app goes on running while it waits for the ones that it depends on, and if Podman cannot
 // list the containers or read its image, because it could not start the app again.
 func (o *operation) restart(ctx context.Context) (applied bool, err error) {
-	made, err := o.notes.Made()
-	if err != nil {
-		return false, err
-	}
-	if !made.Replaced {
+	if !o.made.Replaced {
 		if _, err := readUnit(o.order.App.ID); err != nil { // without one, systemd can have nothing to stop
 			return false, err
 		}
@@ -639,7 +625,7 @@ func (o *operation) restart(ctx context.Context) (applied bool, err error) {
 		if err := stopUnit(ctx, o.order.App.ID); err != nil {
 			return false, err
 		}
-		if err := o.notes.Keep(func(m *Made) { m.Replaced = true }); err != nil {
+		if err := o.keep(func(m *Made) { m.Replaced = true }); err != nil {
 			return false, err
 		}
 	}
@@ -649,14 +635,13 @@ func (o *operation) restart(ctx context.Context) (applied bool, err error) {
 // checkOnce checks an app before its operation changes anything, unless the operation did
 // that before an interruption. What it began since would only stay half done.
 func (o *operation) checkOnce(ctx context.Context, check func(context.Context, app.App) error) error {
-	made, err := o.notes.Made()
-	if err != nil || made.CanStart {
-		return err
+	if o.made.CanStart {
+		return nil
 	}
 	if err := check(ctx, o.order.App); err != nil {
 		return err
 	}
-	return o.notes.Keep(func(m *Made) { m.CanStart = true })
+	return o.keep(func(m *Made) { m.CanStart = true })
 }
 
 func checkListingAndImage(ctx context.Context, of app.App) error {
@@ -774,17 +759,32 @@ func (o *operation) startUnit(ctx context.Context, timeout string) error {
 	if err := o.findFirstAttempt(ctx, given); err != nil {
 		return err
 	}
-	boot, err := bootID()
-	if err != nil {
-		return err
-	}
-	if err := o.notes.Start(boot); err != nil {
+	if err := o.beginStart(); err != nil {
 		return err
 	}
 	if _, err := o.startOnce(ctx, given); err != nil {
 		return err
 	}
 	return o.checkUntilReady(ctx, timeout)
+}
+
+// beginStart writes down that the container starts for the first time, unless the operation did
+// that before.
+func (o *operation) beginStart() error {
+	if !o.made.Began.IsZero() {
+		return nil
+	}
+	boot, err := bootID()
+	if err != nil {
+		return err
+	}
+	made := o.made
+	made.Began, made.Boot = time.Now().Round(0), boot // as the notes give it back
+	if err := o.notes.Start(made); err != nil {
+		return err
+	}
+	o.made = made
+	return nil
 }
 
 // firstAttempt is what an operation keeps of the first attempt to start a container: when it
@@ -807,11 +807,7 @@ func givenBack(m *Made) firstAttempt {
 // interruption came before that end and the attempt ended since. systemd goes on with an app
 // without Nori, and the time that the app has must not start over because of that.
 func (o *operation) findFirstAttempt(ctx context.Context, of func(*Made) firstAttempt) error {
-	made, err := o.notes.Made()
-	if err != nil {
-		return err
-	}
-	first := of(&made)
+	first := of(&o.made)
 	if first.began.IsZero() || !first.tried.IsZero() {
 		return nil
 	}
@@ -834,7 +830,7 @@ func (o *operation) findFirstAttempt(ctx context.Context, of func(*Made) firstAt
 			tried = since
 		}
 	}
-	return o.notes.Keep(func(m *Made) { *of(m).tried = tried })
+	return o.keep(func(m *Made) { *of(m).tried = tried })
 }
 
 // startOnce starts the container of an app, and returns when the first attempt ended, or when
@@ -842,11 +838,7 @@ func (o *operation) findFirstAttempt(ctx context.Context, of func(*Made) firstAt
 // interrupted does it again only if systemd does not run the app anymore, as after the
 // machine started again.
 func (o *operation) startOnce(ctx context.Context, of func(*Made) firstAttempt) (time.Time, error) {
-	made, err := o.notes.Made()
-	if err != nil {
-		return time.Time{}, err
-	}
-	if kept := *of(&made).tried; !kept.IsZero() {
+	if kept := *of(&o.made).tried; !kept.IsZero() {
 		now, err := look(ctx, o.order.App.ID)
 		if err != nil {
 			return time.Time{}, err
@@ -887,9 +879,8 @@ func (o *operation) checkUntilReady(ctx context.Context, timeout string) error {
 	if err := o.notes.Begin(app.Checking); err != nil {
 		return err
 	}
-	made, err := o.notes.Made()
-	if err != nil || made.Stays {
-		return err
+	if o.made.Stays {
+		return nil
 	}
 	if err := o.findFirstAttempt(ctx, given); err != nil {
 		return err
@@ -906,21 +897,17 @@ func (o *operation) checkUntilReady(ctx context.Context, timeout string) error {
 
 // staysFromNowOn writes Made.Stays down.
 func (o *operation) staysFromNowOn() error {
-	return o.notes.Keep(func(m *Made) { m.Stays = true })
+	return o.keep(func(m *Made) { m.Stays = true })
 }
 
 // triedAt returns when the first attempt to start a container ended, which is now if the
 // operation has no time of it yet.
 func (o *operation) triedAt(of func(*Made) firstAttempt) (time.Time, error) {
-	made, err := o.notes.Made()
-	if err != nil {
-		return time.Time{}, err
-	}
-	if kept := *of(&made).tried; !kept.IsZero() {
+	if kept := *of(&o.made).tried; !kept.IsZero() {
 		return kept, nil
 	}
-	now := time.Now()
-	if err := o.notes.Keep(func(m *Made) { *of(m).tried = now }); err != nil {
+	now := time.Now().Round(0) // as the notes give it back
+	if err := o.keep(func(m *Made) { *of(m).tried = now }); err != nil {
 		return time.Time{}, err
 	}
 	return now, nil

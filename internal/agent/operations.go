@@ -716,13 +716,13 @@ func insist(ctx context.Context, id string, do func() error) bool {
 func (o *operations) carryOutOrUndo(ctx context.Context, order app.Order, confidential app.Confidential) (app.Outcome, error) {
 	untilCancelled, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cancelled, err := o.heed(order.Operation, cancel)
+	begun, err := o.heed(order.Operation, cancel)
 	if err != nil {
 		return app.Outcome{}, err
 	}
-	if !cancelled {
+	if !begun.Cancelled {
 		written := notes{o, order.Operation}
-		outcome, err := o.apps.CarryOut(untilCancelled, order, confidential, written)
+		outcome, err := o.apps.CarryOut(untilCancelled, order, confidential, begun.Made, written)
 		kept, readErr := written.read()
 		switch {
 		case readErr != nil:
@@ -744,16 +744,16 @@ func (o *operations) carryOutOrUndo(ctx context.Context, order app.Order, confid
 }
 
 // heed makes whoever cancels an operation that this process carries out call cancel from
-// now on. It reports whether someone cancelled it before.
-func (o *operations) heed(id string, cancel context.CancelFunc) (cancelled bool, err error) {
+// now on. It returns the record of the operation, which someone can have cancelled before.
+func (o *operations) heed(id string, cancel context.CancelFunc) (record, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	kept, err := o.findOwn(id)
 	if err != nil {
-		return false, err
+		return record{}, err
 	}
 	o.working[id].cancel = cancel
-	return kept.Cancelled, nil
+	return kept, nil
 }
 
 // errCancelled means that an operation cannot go on, because it was cancelled.
@@ -953,19 +953,16 @@ func (n notes) Commit() error {
 	return n.operations.goOn(n.operation, func(r *record) { r.Committed = true })
 }
 
-func (n notes) Start(boot string) error {
+func (n notes) Start(made podman.Made) error {
 	stopped := false
 	err := n.operations.goOn(n.operation, func(r *record) {
-		if !r.Made.Began.IsZero() {
-			return
-		}
 		if stopped = r.Stopped; stopped {
 			return
 		}
 		if !slices.Contains(r.Steps, app.Starting) {
 			r.Steps = append(r.Steps, app.Starting)
 		}
-		r.Made.Began, r.Made.Boot = time.Now(), boot
+		r.Made = made
 	})
 	if err == nil && stopped {
 		return podman.ErrNeverStarted
@@ -1008,13 +1005,8 @@ func (n notes) Credential(ctx context.Context) (*app.RegistryCredential, error) 
 	}
 }
 
-func (n notes) Made() (podman.Made, error) {
-	kept, err := n.read()
-	return kept.Made, err
-}
-
-func (n notes) Keep(change func(*podman.Made)) error {
-	return n.operations.update(n.operation, func(r *record) { change(&r.Made) })
+func (n notes) Keep(made podman.Made) error {
+	return n.operations.update(n.operation, func(r *record) { r.Made = made })
 }
 
 func (n notes) Others() (map[string][]app.Step, error) {
