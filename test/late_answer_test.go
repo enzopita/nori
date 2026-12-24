@@ -11,7 +11,10 @@ func (c *computer) whileNoriLooks(command func() result, happens func()) result 
 	c.t.Helper()
 	release := c.holdsNextLook()
 	ran := make(chan result, 1)
-	go func() { ran <- command() }()
+	go func() {
+		defer close(ran) // a command that fails the test gives no result
+		ran <- command()
+	}()
 	waitUntil(c.t, "the server asks how the apps are", func() bool { return c.systemd().makesWait("look-held") })
 	happens()
 	release()
