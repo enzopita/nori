@@ -293,7 +293,7 @@ func TestJobGetsTheNewValueAgainIfItsRunWasInterrupted(t *testing.T) {
 	}
 }
 
-func TestJobsOfAnOfflineMachineAreOutdatedUntilTheyAreApplied(t *testing.T) {
+func TestJobsOfAnOfflineMachineAreOutdatedUntilTheyAreApplied(t *testing.T) { //nolint:tparallel // as below
 	t.Parallel()
 	_, admin, _ := startServerWithMachine(t)
 	db := newMachine(t, "5.4.2")
@@ -326,31 +326,34 @@ func TestJobsOfAnOfflineMachineAreOutdatedUntilTheyAreApplied(t *testing.T) {
 	admin.waitForMachine("db", true)
 	db.endsJob(busy.ID, 0)
 	admin.waitForResult(running.ID, "succeeded")
-	for _, job := range []app{idle, busy} {
-		name, containers := "blog/"+job.Name, db.containersOf(job.ID)
-		got := readJSON[outdatedApp](admin, "app", "show", name)
-		if want := []string{"PASSWORD"}; !slices.Equal(got.Outdated, want) {
-			t.Errorf("%s has the outdated secrets %q, want %q", name, got.Outdated, want)
-		}
-		if got.State != "finished" {
-			t.Errorf("%s is %s, want finished", name, got.State)
-		}
-		if got := db.variablesInSecrets(job.ID)["A"]; got != secretValue {
-			t.Errorf("%s has %q, want nobody to have sent it anything", name, got)
-		}
-		admin.changed("apply", name)
-		if got := db.variablesInSecrets(job.ID)["A"]; got != newSecretValue {
-			t.Errorf("once it is applied again, %s has %q, want the new value", name, got)
-		}
-		if got := db.containersOf(job.ID); got != containers {
-			t.Errorf("%s had %d containers, want still %d, because applying a job does not run it", name, got, containers)
-		}
-		found := readJSON[outdatedApp](admin, "app", "show", name)
-		if len(found.Outdated) != 0 {
-			t.Errorf("once it is applied again, %s has the outdated secrets %q, want none", name, found.Outdated)
-		}
-		if len(found.Drift) != 0 {
-			t.Errorf("once it is applied again, %s has the drift %+v, want none", name, found.Drift)
-		}
+	for _, job := range []app{idle, busy} { //nolint:paralleltest // the cases share a server
+		t.Run(job.Name, func(t *testing.T) {
+			admin, db := admin.in(t), db.in(t)
+			name, containers := "blog/"+job.Name, db.containersOf(job.ID)
+			got := readJSON[outdatedApp](admin, "app", "show", name)
+			if want := []string{"PASSWORD"}; !slices.Equal(got.Outdated, want) {
+				t.Errorf("%s has the outdated secrets %q, want %q", name, got.Outdated, want)
+			}
+			if got.State != "finished" {
+				t.Errorf("%s is %s, want finished", name, got.State)
+			}
+			if got := db.variablesInSecrets(job.ID)["A"]; got != secretValue {
+				t.Errorf("%s has %q, want nobody to have sent it anything", name, got)
+			}
+			admin.changed("apply", name)
+			if got := db.variablesInSecrets(job.ID)["A"]; got != newSecretValue {
+				t.Errorf("once it is applied again, %s has %q, want the new value", name, got)
+			}
+			if got := db.containersOf(job.ID); got != containers {
+				t.Errorf("%s had %d containers, want still %d, because applying a job does not run it", name, got, containers)
+			}
+			found := readJSON[outdatedApp](admin, "app", "show", name)
+			if len(found.Outdated) != 0 {
+				t.Errorf("once it is applied again, %s has the outdated secrets %q, want none", name, found.Outdated)
+			}
+			if len(found.Drift) != 0 {
+				t.Errorf("once it is applied again, %s has the drift %+v, want none", name, found.Drift)
+			}
+		})
 	}
 }
