@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
-	"strconv"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -37,14 +36,6 @@ type ValueOrigin string
 // Schema lists the origins.
 func (ValueOrigin) Schema(huma.Registry) *huma.Schema {
 	return enumOf(compose.FromComposeFile, compose.FromEnvFile, compose.FromFile, compose.FromPerson, compose.FromNori)
-}
-
-// WaitCondition is what an app waits for.
-type WaitCondition string
-
-// Schema lists the conditions.
-func (WaitCondition) Schema(huma.Registry) *huma.Schema {
-	return enumOf(app.UntilStarted, app.UntilHealthy, app.UntilEndedWell)
 }
 
 // ImportSource is a Compose file with what is beside it, and what a person chose. The
@@ -165,111 +156,23 @@ type PlannedRegistry struct {
 // PlannedApp is an app that a project would have, with only the options that the
 // Compose file gives it.
 type PlannedApp struct {
-	Name              string              `json:"name" doc:"Name of the app"`
-	Job               bool                `json:"job" doc:"Whether it is a job, which runs once"`
-	Image             string              `json:"image" doc:"Image of the app"`
-	Entrypoint        *[]string           `json:"entrypoint,omitempty" doc:"What the container runs, before the command. An empty list is none, not even the one of the image"`
-	Command           *[]string           `json:"command,omitempty" doc:"Command of the container. An empty list is none, not even the one of the image"`
-	Variables         []PlannedVariable   `json:"variables,omitempty" doc:"Variables, by name"`
-	Volumes           []PlannedMount      `json:"volumes,omitempty" doc:"Volumes in the folders of the app"`
-	Files             []PlannedFile       `json:"files,omitempty" doc:"Configuration files, without what they have"`
-	SecretFiles       []PlannedSecretFile `json:"secret_files,omitempty" doc:"Secrets that the app has as files"`
-	Ports             []PlannedPort       `json:"ports,omitempty" doc:"Ports that open on 127.0.0.1 of the machine"`
-	HealthCheck       *PlannedHealthCheck `json:"health_check,omitempty" doc:"How to find out whether the app works"`
-	Dependencies      []PlannedDependency `json:"dependencies,omitempty" doc:"Apps that have to get somewhere before this one starts"`
-	User              string              `json:"user,omitempty" doc:"User of the container"`
-	WorkingDirectory  string              `json:"working_directory,omitempty" doc:"Folder where the command runs"`
-	Memory            int64               `json:"memory,omitempty" doc:"Limit of memory, in bytes"`
-	CPUs              float64             `json:"cpus,omitempty" doc:"Limit of CPUs"`
-	Processes         int64               `json:"processes,omitempty" doc:"Limit of processes"`
-	ShmSize           int64               `json:"shm_size,omitempty" doc:"Size of /dev/shm, in bytes"`
-	Tmpfs             []PlannedTmpfs      `json:"tmpfs,omitempty" doc:"Folders in memory"`
-	Ulimits           []PlannedUlimit     `json:"ulimits,omitempty" doc:"Limits of the kernel for its processes"`
-	Init              bool                `json:"init,omitempty" doc:"Whether a small program takes care of the processes that end"`
-	ReadOnly          bool                `json:"read_only,omitempty" doc:"Whether the app cannot write in the files of its image"`
-	ExtraHosts        []PlannedHost       `json:"extra_hosts,omitempty" doc:"Names that the app finds at an address"`
-	StopSignal        string              `json:"stop_signal,omitempty" doc:"Signal that stops the app"`
-	StopTimeout       string              `json:"stop_timeout,omitempty" doc:"How long the app has to stop, such as 1m30s"`
-	AddCapabilities   []string            `json:"add_capabilities,omitempty" doc:"Capabilities that the app has besides the ones of every app"`
-	DropCapabilities  []string            `json:"drop_capabilities,omitempty" doc:"Capabilities that the app does not have"`
-	GainNewPrivileges bool                `json:"gain_new_privileges,omitempty" doc:"Whether no-new-privileges is off"`
-	Hidden            []HiddenOption      `json:"hidden,omitempty" doc:"Options that are not here because the .env gives them"`
+	Name     string         `json:"name" doc:"Name of the app"`
+	Document app.Document   `json:"document" doc:"What the app would be. What has ${} in it is the name of a secret or of a variable of the .env. The files are not here"`
+	Files    []PlannedFile  `json:"files,omitempty" doc:"Config files, without what they have"`
+	Hidden   []HiddenOption `json:"hidden,omitempty" doc:"Options that are not in the document because the .env gives them"`
 }
 
-// HiddenOption is an option that is not text, with a value that the plan does not show.
-type HiddenOption struct {
-	Option    string   `json:"option" doc:"Option of the app, such as memory, init or ports.0.machine"`
-	Variables []string `json:"variables" doc:"Names of the variables that give it"`
-}
-
-// PlannedVariable is a variable of an app.
-type PlannedVariable struct {
-	Name  string `json:"name" doc:"Name of the variable"`
-	Value string `json:"value" doc:"Its value, with the names of what is not shown. $${ is the text ${"`
-}
-
-// PlannedMount is a volume in a folder of an app.
-type PlannedMount struct {
-	Volume string `json:"volume" doc:"Name of the volume"`
-	Folder string `json:"folder" doc:"Folder in the container"`
-}
-
-// PlannedFile is a configuration file of an app.
+// PlannedFile is a config file of an app.
 type PlannedFile struct {
 	Path       string `json:"path" doc:"Path in the container"`
 	From       string `json:"from,omitempty" doc:"Path beside the Compose file. It is missing if the Compose file has the content"`
 	Executable bool   `json:"executable,omitempty" doc:"Whether a program can run it"`
 }
 
-// PlannedSecretFile is a secret that an app has as a file.
-type PlannedSecretFile struct {
-	Secret string `json:"secret" doc:"Name of the secret"`
-	Path   string `json:"path" doc:"Path in the container"`
-	User   string `json:"user,omitempty" doc:"ID of its user in the container. It is root if this is missing"`
-	Group  string `json:"group,omitempty" doc:"ID of its group in the container. It is root if this is missing"`
-	Mode   string `json:"mode,omitempty" doc:"Who can read it, in octal, such as 0444"`
-}
-
-// PlannedPort is a port of an app that opens on 127.0.0.1 of its machine.
-type PlannedPort struct {
-	Container int `json:"container,omitempty" doc:"Port where the app listens in its container, over TCP"`
-	Machine   int `json:"machine,omitempty" doc:"Port of 127.0.0.1 of the machine that leads there"`
-}
-
-// PlannedHealthCheck says how to find out whether an app works.
-type PlannedHealthCheck struct {
-	Disabled    bool     `json:"disabled,omitempty" doc:"Whether there is none, not even the one of the image"`
-	Test        []string `json:"test,omitempty" doc:"What to run. It starts with CMD, or with CMD-SHELL for a shell to run it"`
-	Interval    string   `json:"interval,omitempty" doc:"Time between two checks, such as 30s"`
-	Timeout     string   `json:"timeout,omitempty" doc:"How long a check can take"`
-	StartPeriod string   `json:"start_period,omitempty" doc:"How long failures do not count after the start"`
-	Retries     uint64   `json:"retries,omitempty" doc:"How many failures in a row make the app unhealthy"`
-}
-
-// PlannedDependency is an app that another one waits for.
-type PlannedDependency struct {
-	App   string        `json:"app" doc:"Name of the app"`
-	Until WaitCondition `json:"until" doc:"What to wait for"`
-}
-
-// PlannedTmpfs is a folder in memory.
-type PlannedTmpfs struct {
-	Folder string `json:"folder" doc:"Folder in the container"`
-	Size   int64  `json:"size,omitempty" doc:"How many bytes it can have"`
-	Mode   string `json:"mode,omitempty" doc:"Who can use it, as chmod takes it"`
-}
-
-// PlannedUlimit is a limit of the kernel.
-type PlannedUlimit struct {
-	Name string `json:"name" doc:"Name of the limit, such as nofile"`
-	Soft int    `json:"soft,omitempty" doc:"Limit at the start"`
-	Hard int    `json:"hard,omitempty" doc:"Limit up to which the app can raise the other"`
-}
-
-// PlannedHost is a name that an app finds at an address.
-type PlannedHost struct {
-	Name    string `json:"name" doc:"Name"`
-	Address string `json:"address" doc:"Address, or host-gateway for the machine"`
+// HiddenOption is an option that is not text, with a value that the plan does not show.
+type HiddenOption struct {
+	Option    string   `json:"option" doc:"Option of the app, such as memory, init or ports.0.machine"`
+	Variables []string `json:"variables" doc:"Names of the variables that give it"`
 }
 
 // maxImport is how many bytes the request of a plan can have. Text grows inside JSON,
@@ -394,8 +297,8 @@ func (c ImportCorrection) forConverter() compose.Choices {
 	return choices
 }
 
-// importPlanOf is the only way of a plan to an answer. It takes from each text only
-// what Shown gives, and leaves out the numbers of the .env.
+// importPlanOf is the only way of a plan to an answer. It takes from each app and each text
+// only what Shown has.
 func importPlanOf(p project.ImportPlan) ImportPlan {
 	plan := ImportPlan{
 		Project: p.Project, Machine: MachineName(p.Machine), Importable: len(p.Stops) == 0 && len(p.Missing) == 0, Mark: p.Mark,
@@ -425,103 +328,14 @@ func findingOf(f compose.Finding) Finding {
 	return Finding{Service: f.Service, Option: f.Key, Text: f.Text, Fixes: f.Options}
 }
 
-// hiddenOptions are the options that the plan of an app does not show.
-type hiddenOptions []HiddenOption
-
-// shownNumber returns a number of a plan, or 0 if the plan has to hide it. It then says
-// so in hidden.
-func shownNumber[T any](hidden *hiddenOptions, option string, number compose.Number[T]) T {
-	if len(number.Given) == 0 {
-		return number.Value
-	}
-	*hidden = append(*hidden, HiddenOption{Option: option, Variables: number.Given})
-	var nothing T
-	return nothing
-}
-
-func shownTime(hidden *hiddenOptions, option string, number compose.Number[time.Duration]) string {
-	if shown := shownNumber(hidden, option, number); shown != 0 {
-		return shown.String()
-	}
-	return ""
-}
-
-func shownTexts(texts []compose.Text) []string {
-	if len(texts) == 0 {
-		return nil
-	}
-	return each(texts, compose.Text.Shown)
-}
-
-// shownWords is shownTexts for what can be empty on purpose.
-func shownWords(texts []compose.Text) *[]string {
-	if texts == nil {
-		return nil
-	}
-	words := each(texts, compose.Text.Shown)
-	return &words
-}
-
 func plannedAppOf(a *compose.App) PlannedApp {
-	d := &a.Document
-	var hidden hiddenOptions
-	planned := PlannedApp{
-		Name: a.Name, Job: d.Job, Image: d.Image.Shown(), Entrypoint: shownWords(d.Entrypoint), Command: shownWords(d.Command),
-		User: d.User.Shown(), WorkingDirectory: d.WorkingDirectory.Shown(),
-		Memory: shownNumber(&hidden, "memory", d.Memory), CPUs: shownNumber(&hidden, "cpus", d.CPUs),
-		Processes: shownNumber(&hidden, "processes", d.Processes), ShmSize: shownNumber(&hidden, "shm_size", d.ShmSize),
-		Init: shownNumber(&hidden, "init", d.Init), ReadOnly: shownNumber(&hidden, "read_only", d.ReadOnly), StopSignal: d.StopSignal.Shown(), StopTimeout: shownTime(&hidden, "stop_timeout", d.StopTimeout),
-		AddCapabilities: shownTexts(d.AddCapabilities), DropCapabilities: shownTexts(d.DropCapabilities),
-		GainNewPrivileges: shownNumber(&hidden, "gain_new_privileges", d.GainNewPrivileges),
+	planned := PlannedApp{Name: a.Name, Document: a.Shown}
+	planned.Document.Files = nil
+	for i, file := range a.Shown.Files {
+		planned.Files = append(planned.Files, PlannedFile{Path: file.Path, From: a.Document.Files[i].From.Shown(), Executable: file.Executable})
 	}
-	for _, v := range d.Variables {
-		planned.Variables = append(planned.Variables, PlannedVariable{Name: v.Name, Value: v.Value.Shown()})
+	for _, option := range a.Hidden {
+		planned.Hidden = append(planned.Hidden, HiddenOption(option))
 	}
-	for _, m := range d.Volumes {
-		planned.Volumes = append(planned.Volumes, PlannedMount{Volume: m.Volume, Folder: m.Folder.Shown()})
-	}
-	for i, f := range d.Files {
-		planned.Files = append(planned.Files, PlannedFile{
-			Path: f.Path.Shown(), From: f.From.Shown(), Executable: shownNumber(&hidden, "files."+strconv.Itoa(i)+".executable", f.Executable),
-		})
-	}
-	for i, f := range d.SecretFiles {
-		file := PlannedSecretFile{Secret: f.Secret, Path: f.Path.Shown(), User: f.User.Shown(), Group: f.Group.Shown()}
-		if mode := shownNumber(&hidden, "secret_files."+strconv.Itoa(i)+".mode", f.Mode); mode != 0 {
-			file.Mode = "0" + strconv.FormatInt(mode, 8)
-		}
-		planned.SecretFiles = append(planned.SecretFiles, file)
-	}
-	for i, p := range d.Ports {
-		at := "ports." + strconv.Itoa(i)
-		planned.Ports = append(planned.Ports, PlannedPort{
-			Container: shownNumber(&hidden, at+".container", p.Container), Machine: shownNumber(&hidden, at+".machine", p.Machine),
-		})
-	}
-	if h := d.HealthCheck; h != nil {
-		planned.HealthCheck = &PlannedHealthCheck{
-			Disabled: shownNumber(&hidden, "health_check.disabled", h.Disabled), Test: shownTexts(h.Test), Interval: shownTime(&hidden, "health_check.interval", h.Interval),
-			Timeout: shownTime(&hidden, "health_check.timeout", h.Timeout), StartPeriod: shownTime(&hidden, "health_check.start_period", h.StartPeriod),
-			Retries: shownNumber(&hidden, "health_check.retries", h.Retries),
-		}
-	}
-	for _, dependency := range d.Dependencies {
-		planned.Dependencies = append(planned.Dependencies, PlannedDependency{App: dependency.App, Until: WaitCondition(dependency.Until)})
-	}
-	for i, t := range d.Tmpfs {
-		planned.Tmpfs = append(planned.Tmpfs, PlannedTmpfs{
-			Folder: t.Folder.Shown(), Size: shownNumber(&hidden, "tmpfs."+strconv.Itoa(i)+".size", t.Size), Mode: t.Mode.Shown(),
-		})
-	}
-	for i, u := range d.Ulimits {
-		at := "ulimits." + strconv.Itoa(i)
-		planned.Ulimits = append(planned.Ulimits, PlannedUlimit{
-			Name: u.Name, Soft: shownNumber(&hidden, at+".soft", u.Soft), Hard: shownNumber(&hidden, at+".hard", u.Hard),
-		})
-	}
-	for _, h := range d.ExtraHosts {
-		planned.ExtraHosts = append(planned.ExtraHosts, PlannedHost{Name: h.Name.Shown(), Address: h.Address.Shown()})
-	}
-	planned.Hidden = hidden
 	return planned
 }

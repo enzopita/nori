@@ -627,7 +627,7 @@ func shownVariables(variables map[string]string) string {
 	var text strings.Builder
 	text.WriteString("Variables:\n")
 	for _, name := range slices.Sorted(maps.Keys(variables)) {
-		fmt.Fprintf(&text, "  %s=%s\n", name, shownText(variables[name]))
+		fmt.Fprintf(&text, "  %s=%s\n", printable(name), shownText(variables[name]))
 	}
 	return text.String()
 }

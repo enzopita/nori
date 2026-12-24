@@ -20,10 +20,10 @@ func plannedPort(t *testing.T, plan importPlan) int {
 	if len(plan.Apps) != 1 {
 		t.Fatalf("the plan has the apps %+v, want one, and the stops %+v", plan.Apps, plan.Stops)
 	}
-	if len(plan.Apps[0].Ports) != 1 {
-		t.Fatalf("the app has the ports %+v, want one", plan.Apps[0].Ports)
+	if len(plan.Apps[0].Document.Ports) != 1 {
+		t.Fatalf("the app has the ports %+v, want one", plan.Apps[0].Document.Ports)
 	}
-	return plan.Apps[0].Ports[0].Machine
+	return plan.Apps[0].Document.Ports[0].Machine
 }
 
 func TestPlanShowsAnotherPortIfTheMachineUsesTheOneOfTheFile(t *testing.T) {
@@ -78,7 +78,7 @@ func TestPlanStopsOnceAtEachEntryOverUDP(t *testing.T) {
 	if !reflect.DeepEqual(plan.Stops, []importFinding{want, want}) {
 		t.Errorf("the stops are %+v, want %+v two times", plan.Stops, want)
 	}
-	if ports := plan.Apps[0].Ports; len(ports) != 1 {
+	if ports := plan.Apps[0].Document.Ports; len(ports) != 1 {
 		t.Fatalf("dns has the ports %+v, want one", ports)
 	} else if ports[0].Container != 80 {
 		t.Errorf("dns has the port %+v, want 80, which is over TCP", ports[0])

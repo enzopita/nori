@@ -63,21 +63,20 @@ type importPlan struct {
 	Importable bool   `json:"importable"`
 	Mark       string `json:"mark"`
 	Apps       []struct {
-		Name  string `json:"name"`
-		Job   bool   `json:"job"`
-		Image string `json:"image"`
+		Name     string `json:"name"`
+		Document struct {
+			Job   bool   `json:"job"`
+			Image string `json:"image"`
+			Ports []struct {
+				Container int `json:"container"`
+				Machine   int `json:"machine"`
+			} `json:"ports"`
+			Variables map[string]string `json:"variables"`
+		} `json:"document"`
 		Files []struct {
 			Path string `json:"path"`
 			From string `json:"from"`
 		} `json:"files"`
-		Ports []struct {
-			Container int `json:"container"`
-			Machine   int `json:"machine"`
-		} `json:"ports"`
-		Variables []struct {
-			Name  string `json:"name"`
-			Value string `json:"value"`
-		} `json:"variables"`
 	} `json:"apps"`
 	Volumes []struct {
 		Name string   `json:"name"`
@@ -190,18 +189,22 @@ func TestImportShowsAPlanToAPerson(t *testing.T) {
 Machine: web
 
 App db
-  Image:         postgres:16-alpine
-  Variables:     POSTGRES_PASSWORD=${DB_PASSWORD}
-  Volumes:       data in /var/lib/postgresql/data
-  Files:         /docker-entrypoint-initdb.d/init.sql, from ./conf/init.sql
-  Health check:  CMD-SHELL "pg_isready -U umami", every 5s, 5 times
+Image:    postgres:16-alpine
+Health check: CMD-SHELL pg_isready -U umami, every 5s, unhealthy after 5 failures
+Variables:
+  POSTGRES_PASSWORD=${DB_PASSWORD}
+Volumes:
+  data:/var/lib/postgresql/data
+Files:
+  /docker-entrypoint-initdb.d/init.sql, from ./conf/init.sql
 
 App umami
-  Image:         ghcr.io/umami-software/umami:postgresql-v2.19.0
-  Variables:     DATABASE_URL=postgresql://umami:${DB_PASSWORD}@db:5432/umami
-                 TRACKER=${TRACKER}
-  Ports:         127.0.0.1:%d to 3000 of the app
-  Waits for:     db, until it is healthy
+Image:    ghcr.io/umami-software/umami:postgresql-v2.19.0
+Ports:    127.0.0.1:%d->3000
+Depends on: db (healthy)
+Variables:
+  DATABASE_URL=postgresql://umami:${DB_PASSWORD}@db:5432/umami
+  TRACKER=${TRACKER}
 
 Volumes
   data, of db
@@ -247,7 +250,7 @@ services:
 	isJob := map[string]bool{}
 	plan := admin.planOf(path)
 	for i := range plan.Apps {
-		isJob[plan.Apps[i].Name] = plan.Apps[i].Job
+		isJob[plan.Apps[i].Name] = plan.Apps[i].Document.Job
 	}
 	if want := map[string]bool{"migrate": true, "web": false}; !maps.Equal(isJob, want) {
 		t.Errorf("the plan says which are jobs with %v, want %v", isJob, want)
@@ -270,13 +273,11 @@ services:
     tmpfs: ["/cache:size=64m,mode=0700", "/hidden:size=${SIZE}", /run]
 `, map[string]string{".env": "SIZE=32m\n"})
 
-	want := `
-  In memory:     /cache, up to 64 MiB, with the mode 0700
-                 /hidden, up to ${SIZE}
-                 /run
-`
-	if r := admin.nori("", "import", path); !strings.Contains(r.stdout, want) {
-		t.Errorf("import printed:\n%s\nwant it to have:\n%s", r.stdout, want)
+	r := admin.nori("", "import", path)
+	for _, want := range []string{"  tmpfs: /cache:size=64m,mode=0700\n  tmpfs: /hidden\n  tmpfs: /run\n", "\nGiven by the .env:\n  tmpfs.1.size: ${SIZE}\n"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("import printed:\n%s\nwant it to have:\n%s", r.stdout, want)
+		}
 	}
 }
 
@@ -495,13 +496,13 @@ services:
 		}},
 		"--not-job": {append(slices.Clone(usual), "--not-job", "migrate"), func(t *testing.T, plan importPlan) {
 			t.Helper()
-			if plan.Apps[0].Job {
+			if plan.Apps[0].Document.Job {
 				t.Error("migrate is a job")
 			}
 		}},
 		"--job": {append(slices.Clone(usual), "--job", "web"), func(t *testing.T, plan importPlan) {
 			t.Helper()
-			if !plan.Apps[1].Job {
+			if !plan.Apps[1].Document.Job {
 				t.Error("web is not a job")
 			}
 		}},
@@ -543,10 +544,10 @@ services:
 	}
 	got := map[string]int{}
 	for i := range plan.Apps {
-		if len(plan.Apps[i].Ports) != 1 {
-			t.Fatalf("%s has the ports %+v, want one", plan.Apps[i].Name, plan.Apps[i].Ports)
+		if len(plan.Apps[i].Document.Ports) != 1 {
+			t.Fatalf("%s has the ports %+v, want one", plan.Apps[i].Name, plan.Apps[i].Document.Ports)
 		}
-		got[plan.Apps[i].Name] = plan.Apps[i].Ports[0].Machine
+		got[plan.Apps[i].Name] = plan.Apps[i].Document.Ports[0].Machine
 	}
 	if got["first"] != port {
 		t.Errorf("first has the port %d, want %d", got["first"], port)
@@ -1332,8 +1333,8 @@ services:
 			_, admin, _ := startServerWithMachine(t)
 			shown := admin.nori("", "import", admin.writeCompose(file, map[string]string{".env": env})).stdout
 			for _, want := range []string{
-				"  Init:          ${FLAG}\n", "  Read-only:     ${FLAG}\n", "  Privileges:    ${PROTECTED}\n", "  Health check:  disabled: ${FLAG}\n",
-				"  Health check:  CMD-SHELL pg_isready, every 5s, 3 times, disabled: ${FLAG}\n",
+				"  init: ${FLAG}\n", "  read_only: ${FLAG}\n", "  gain_new_privileges: ${PROTECTED}\n", "  health_check.disabled: ${FLAG}\n",
+				"Health check: CMD-SHELL pg_isready, every 5s, unhealthy after 3 failures\n",
 			} {
 				if !strings.Contains(shown, want) {
 					t.Errorf("import printed:\n%s\nwant it to have %q", shown, want)
@@ -1352,7 +1353,23 @@ services:
     image: "nginx\e]0;title\a"
     environment: {"A\e[1A": "\e[31mred"}
     "shiny\e[2K": yes
-`, nil)
+  site:
+    image: nginx
+    entrypoint: ["/entry\e[1A"]
+    command: ["serve\e[1A"]
+    user: "me\e[1A"
+    working_dir: "/app\e[1A"
+    stop_signal: "INT\e[1A"
+    cap_add: ["CHOWN\e[1A"]
+    cap_drop: ["KILL\e[1A"]
+    tmpfs: ["/run\e[1A:mode=700"]
+    extra_hosts: {"other\e[1A": "10.0.0.1\e[1A"}
+    volumes: ["data:/data\e[1A", "./app.conf:/etc/app\e[1A.conf:ro"]
+    healthcheck: {test: ["CMD", "check\e[1A"]}
+    secrets: [{source: key, target: "/etc/key\e[1A"}]
+volumes: {data: }
+secrets: {key: {file: ./key}}
+`, map[string]string{"app.conf": "a", "key": "the key"})
 
 	r := admin.nori("", "import", path)
 	if shown := r.stdout + r.stderr; strings.ContainsAny(shown, "\x1b\x07") {

@@ -14,17 +14,20 @@ import (
 	"github.com/enzopita/nori/internal/project"
 )
 
-// shownWith returns the plan of a Compose file, as the API answers with it, if the .env
+// planWith returns the plan of a Compose file, as the API answers with it, if the .env
 // gives a value to V.
-func shownWith(t *testing.T, value string, source compose.Source, choices compose.Choices) string {
-	t.Helper()
+func planWith(value string, source compose.Source, choices compose.Choices) ImportPlan {
 	found := map[string]compose.Found{".env": {Kind: compose.FoundFile, Content: "V=" + value + "\n"}}
 	for name, what := range source.Found {
 		found[strings.ReplaceAll(name, "${V}", value)] = what
 	}
 	source.Found = found
-	plan := compose.Convert(source, choices, compose.Machine{Architecture: "amd64"})
-	shown, err := json.MarshalIndent(importPlanOf(project.ImportPlan{Plan: plan}), "", "  ")
+	return importPlanOf(project.ImportPlan{Plan: compose.Convert(source, choices, compose.Machine{Architecture: "amd64"})})
+}
+
+func shownWith(t *testing.T, value string, source compose.Source, choices compose.Choices) string {
+	t.Helper()
+	shown, err := json.MarshalIndent(planWith(value, source, choices), "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +121,7 @@ func TestPlanIsTheSameWithAnyValueOfTheEnv(t *testing.T) {
 		"the file of a config that is not there": {service: "configs: [{source: a, target: /a}]", rest: "}, configs: {a: {file: './${V}'}", values: words, found: fromEnv(compose.FoundNothing)},
 		"a secret":                               {service: "secrets: ['${V}']", rest: "}, secrets: {quiet: {content: a}, otter: {content: a}", values: words},
 		"a secret that is not there":             {service: "secrets: ['${V}']", values: words},
-		"where a secret goes":                    {service: "secrets: [{source: a, target: '${V}', uid: '${V}', gid: '${V}', mode: 04${V}}]", rest: "}, secrets: {a: {content: a}", values: numbers},
+		"where a secret goes":                    {service: "secrets: [{source: a, target: '/${V}', uid: '${V}', gid: '${V}', mode: '04${V}'}]", rest: "}, secrets: {a: {content: a}", values: numbers},
 		"what a secret has":                      {service: "secrets: [a]", rest: "}, secrets: {a: {environment: V}", values: words},
 		"a user":                                 {service: "user: '${V}'", values: words},
 		"a folder to work in":                    {service: "working_dir: '/${V}/'", values: words},
@@ -192,6 +195,9 @@ func TestPlanIsTheSameWithAnyValueOfTheEnv(t *testing.T) {
 			}
 			source := compose.Source{File: "{services: {web: {" + image + test.service + "}" + test.rest + "}}", Folder: "blog", Found: test.found}
 			one, other, _ := strings.Cut(test.values, " ")
+			if plan := planWith(one, source, test.choices); len(plan.Apps) == 0 {
+				t.Fatalf("the plan has no app, so it shows nothing: %+v", plan.Stops)
+			}
 			checkShowsNothing(t, source, test.choices, one, other)
 		})
 	}

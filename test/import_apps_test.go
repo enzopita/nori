@@ -181,7 +181,7 @@ secrets: {pw: {file: ./pw.txt}}
 		t.Errorf("import printed:\n%s\nwant it to have %s", shown.stdout, want)
 	}
 	inJSON := admin.nori("", "import", path, "--json")
-	if want := `{"name":"POSTGRES_PASSWORD_FILE","value":"/run/secrets/pw"}`; !strings.Contains(inJSON.stdout, want) {
+	if want := `"variables":{"POSTGRES_PASSWORD_FILE":"/run/secrets/pw"}`; !strings.Contains(inJSON.stdout, want) {
 		t.Errorf("import printed %s, want it to have %s", inJSON.stdout, want)
 	}
 	for _, all := range []string{shown.stdout, inJSON.stdout} {

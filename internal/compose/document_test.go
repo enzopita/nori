@@ -2,6 +2,8 @@ package compose_test
 
 import (
 	"encoding/json"
+	"maps"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -27,8 +29,8 @@ func checkDocument(t *testing.T, plan compose.Plan, name string, want app.Docume
 	t.Errorf("%s is created with\n%s\nwant\n%s", name, gotText, wantText)
 }
 
-func TestAppsAreCreatedWithTheirWholeDocument(t *testing.T) {
-	t.Parallel()
+// everyOption is a Compose file whose app web has every option that an app can have.
+func everyOption() compose.Source {
 	const file = `
 services:
   web:
@@ -61,7 +63,12 @@ secrets: {tls_key: {file: ./tls.key}}
 `
 	src := source(file, map[string]string{"app.conf": "a=${TEXT}", "tls.key": "the key"})
 	src.Found[".env"] = envFile("TAG=2\nHOST=blog\nAPI_KEY=hunter2hunter2\nDB_PASSWORD=correcthorse")
-	plan := planOf(t, src, compose.Choices{})
+	return src
+}
+
+func TestAppsAreCreatedWithTheirWholeDocument(t *testing.T) {
+	t.Parallel()
+	plan := planOf(t, everyOption(), compose.Choices{})
 
 	checkDocument(t, plan, "web", app.Document{
 		Image:            "ghcr.io/owner/site:2",
@@ -92,6 +99,24 @@ secrets: {tls_key: {file: ./tls.key}}
 	})
 	checkDocument(t, plan, "db", app.Document{Image: "postgres", HealthCheck: &app.HealthCheck{Test: []string{"CMD-SHELL", "pg_isready"}}})
 	checkDocument(t, plan, "cache", app.Document{Image: "redis", HealthCheck: &app.HealthCheck{Disabled: true}})
+}
+
+func TestPlanShowsEveryOptionThatAnAppIsCreatedWith(t *testing.T) {
+	t.Parallel()
+	plan := planOf(t, everyOption(), compose.Choices{})
+
+	web := appOf(t, plan, "web")
+	want := web.Created.Document
+	want.Image = "ghcr.io/owner/site:${TAG}"
+	want.Variables = maps.Clone(want.Variables)
+	want.Variables["HOST"] = "${HOST}"
+	want.Files = []app.File{{Path: "/etc/app.conf"}}
+	if !reflect.DeepEqual(web.Shown, want) {
+		t.Errorf("the plan shows\n%+v\nwant\n%+v", web.Shown, want)
+	}
+	if len(web.Hidden) != 0 {
+		t.Errorf("the plan hides %+v, and the .env gives only texts", web.Hidden)
+	}
 }
 
 func TestAppsAreCreatedWithWhatTheEnvDecides(t *testing.T) {

@@ -191,9 +191,18 @@ type Volume struct {
 // App is an app that the project would have.
 type App struct {
 	Name     string
-	Document Document // what the plan shows
+	Document Document // where each value came from
+	// Shown is the document as the plan shows it, without what the files have.
+	Shown  app.Document
+	Hidden []Hidden // what Shown has as 0 or false, because the .env gives it
 	// Created is the same as the app is created with, if nothing stops the import.
 	Created Created
+}
+
+// Hidden is an option that is not text, with the variables of the .env that give it.
+type Hidden struct {
+	Option    string // such as memory or ports.0.machine
+	Variables []string
 }
 
 // Created is the document that an app is created with. It has what the plan hides, so it
