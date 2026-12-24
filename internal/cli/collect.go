@@ -22,34 +22,45 @@ var (
 	overrideNames = []string{"compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml"}
 )
 
+// collected is a source with its files, which nori read only once.
+type collected struct {
+	sent api.ImportSource // to the server
+	// repeated is the source without the values that the person typed, as whoever repeats
+	// the command has it before typing them again.
+	repeated api.ImportSource
+}
+
 // collectSource returns a source with the files as they are now.
-func collectSource(args []string, source api.ImportSource) (api.ImportSource, error) {
+func collectSource(args []string, source api.ImportSource) (collected, error) {
 	name := ""
 	if len(args) == 1 {
 		name = args[0]
 	}
 	read, folder, err := readComposeFile(name)
 	if err != nil {
-		return api.ImportSource{}, err
+		return collected{}, err
 	}
-	source.File, source.Folder, source.Override = read.File, read.Folder, read.Override
-	source.Beside, err = besideOf(source, folder)
+	resolved, err := filepath.EvalSymlinks(folder)
 	if err != nil {
-		return api.ImportSource{}, err
+		return collected{}, err
 	}
-	return source, nil
+	c := &collector{folder: resolved, seen: map[string]api.BesideFile{}, inside: map[string][]string{}}
+	source.File, source.Folder, source.Override = read.File, read.Folder, read.Override
+	repeated := source
+	source.Beside = c.besideOf(source)
+	repeated.Values, repeated.Beside = nil, source.Beside
+	if len(source.Values) != 0 { // which can be in the paths of the other files
+		repeated.Beside = c.besideOf(repeated)
+	}
+	return collected{source, repeated}, nil
 }
 
 // besideOf collects what the Compose file names in its folder. The module that converts
 // the file says what that is, so both sides agree.
-func besideOf(sent api.ImportSource, folder string) ([]api.BesideFile, error) {
+func (c *collector) besideOf(sent api.ImportSource) []api.BesideFile {
 	// The values of the .env can be in the paths of the other files.
-	env, err := collect(folder, len(sent.File), []compose.Wanted{{Path: compose.EnvName}})
-	if err != nil {
-		return nil, err
-	}
-	sent.Beside = env
-	return collect(folder, len(sent.File), compose.Paths(sent.ForConverter()))
+	sent.Beside = c.collect(len(sent.File), []compose.Wanted{{Path: compose.EnvName}})
+	return c.collect(len(sent.File), compose.Paths(sent.ForConverter()))
 }
 
 // readComposeFile returns a Compose file, and what a plan needs to know of its folder.
@@ -124,22 +135,22 @@ type collector struct {
 	folder string // without links
 	left   int    // bytes that still fit
 	found  []api.BesideFile
+
+	// What it read already. It does not read that again, because a file can change meanwhile.
+	seen   map[string]api.BesideFile // by path
+	inside map[string][]string       // paths of the files in a folder
 }
 
 // collect returns what is at each path beside a Compose file. The files of a folder
 // come with it if they become configuration files.
-func collect(folder string, taken int, paths []compose.Wanted) ([]api.BesideFile, error) {
-	resolved, err := filepath.EvalSymlinks(folder)
-	if err != nil {
-		return nil, err
-	}
-	c := &collector{folder: resolved, left: compose.MaxSize - taken}
+func (c *collector) collect(taken int, paths []compose.Wanted) []api.BesideFile {
+	c.left, c.found = compose.MaxSize-taken, nil
 	for _, wanted := range paths {
 		if kind := c.add(wanted.Path); kind == compose.FoundFolder && wanted.HasFiles {
 			c.addFilesOf(wanted.Path)
 		}
 	}
-	return c.found, nil
+	return c.found
 }
 
 // add finds what is at a path, and returns its kind.
@@ -151,10 +162,26 @@ func (c *collector) add(name string) compose.FoundKind {
 }
 
 func (c *collector) look(name string) api.BesideFile {
-	kind := func(kind compose.FoundKind) api.BesideFile { return api.BesideFile{Kind: api.FoundKind(kind)} }
+	tooLarge := api.BesideFile{Kind: api.FoundKind(compose.FoundTooLarge)}
 	if len(c.found) >= compose.MaxFiles {
-		return kind(compose.FoundTooLarge)
+		return tooLarge
 	}
+	file, isSeen := c.seen[name]
+	if !isSeen {
+		file = c.read(name)
+	}
+	if len(file.Content) > c.left {
+		return tooLarge
+	}
+	if file.Kind != tooLarge.Kind { // which could fit if more is left
+		c.seen[name] = file
+	}
+	c.left -= len(file.Content)
+	return file
+}
+
+func (c *collector) read(name string) api.BesideFile {
+	kind := func(kind compose.FoundKind) api.BesideFile { return api.BesideFile{Kind: api.FoundKind(kind)} }
 	resolved, err := filepath.EvalSymlinks(filepath.Join(c.folder, filepath.FromSlash(name)))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -183,7 +210,6 @@ func (c *collector) look(name string) api.BesideFile {
 	if err != nil {
 		return kind(compose.FoundUnreadable)
 	}
-	c.left -= len(text)
 	return api.BesideFile{Kind: api.FoundKind(what), Content: text, Executable: what == compose.FoundFile && info.Mode()&0o111 != 0}
 }
 
@@ -215,6 +241,23 @@ func (c *collector) isInside(resolved string) bool {
 
 // addFilesOf finds every file in a folder.
 func (c *collector) addFilesOf(folder string) {
+	names, isSeen := c.inside[folder]
+	if !isSeen {
+		names = c.filesOf(folder)
+		c.inside[folder] = names
+	}
+	for _, name := range names {
+		if len(c.found) > compose.MaxFiles {
+			return // the last one says that they are too many
+		}
+		c.add(name)
+	}
+}
+
+// filesOf returns the paths of the files in a folder, with one more than there can be if
+// they are too many. What has no path that JSON can have is in seen already.
+func (c *collector) filesOf(folder string) []string {
+	var names []string
 	root := filepath.Join(c.folder, filepath.FromSlash(folder))
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
 		root = resolved // WalkDir does not follow a link
@@ -231,17 +274,19 @@ func (c *collector) addFilesOf(folder string) {
 			return nil
 		}
 		name := path.Join(folder, filepath.ToSlash(inside))
-		if utf8.ValidString(name) {
-			c.add(name)
-		} else { // JSON would give it another name
-			c.found = append(c.found, api.BesideFile{Path: strings.ToValidUTF8(name, "\ufffd"), Kind: api.FoundKind(compose.FoundNotText)})
+		if !utf8.ValidString(name) { // JSON would give it another name
+			name = strings.ToValidUTF8(name, "\ufffd")
+			c.seen[name] = api.BesideFile{Kind: api.FoundKind(compose.FoundNotText)}
 		}
-		if len(c.found) > compose.MaxFiles {
-			return fs.SkipAll // the last one says that they are too many
+		names = append(names, name)
+		if len(names) > compose.MaxFiles {
+			return fs.SkipAll
 		}
 		return nil
 	})
 	if err != nil {
-		c.found = append(c.found, api.BesideFile{Path: folder + "/", Kind: api.FoundKind(compose.FoundUnreadable)})
+		names = append(names, folder+"/")
+		c.seen[folder+"/"] = api.BesideFile{Kind: api.FoundKind(compose.FoundUnreadable)}
 	}
+	return names
 }

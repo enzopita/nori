@@ -56,20 +56,30 @@ func (c *converter) createDocuments() {
 		if err := check(*whole); areFine && err != nil { // each one is fine without the others
 			c.stop(name, keyOf(err), reasonOf(err))
 		}
-		c.warnOfRelaxed(name, whole.Relaxed())
+		c.warnOfRelaxed(name)
 	}
 }
 
-// warnOfRelaxed says which options of a service take away protections. Whoever has the
-// project cannot change its app then.
-func (c *converter) warnOfRelaxed(name string, relaxed app.Relaxed) {
-	const relaxes = "it relaxes a protection that Nori gives to every app, so each change of the app needs admin permission over the whole installation"
-	if len(relaxed.AddCapabilities) != 0 {
-		c.warn(name, "cap_add", relaxes)
+// warnOfRelaxed says which options of a service take away protections, or can do it if the
+// .env decides. Whoever has the project cannot change its app then.
+func (c *converter) warnOfRelaxed(name string) {
+	const relaxes said = "it relaxes a protection that Nori gives to every app, so each change of the app needs admin permission over the whole installation"
+	warn := func(key said, isRelaxed bool, given []string) {
+		switch {
+		case isRelaxed:
+			c.warn(name, key, relaxes)
+		case len(given) != 0:
+			c.warn(name, key, say("depending on the value of %s, %s", listed(given), relaxes))
+		}
 	}
-	if relaxed.GainNewPrivileges {
-		c.warn(name, "security_opt", relaxes)
+	d, shown := &c.apps[name].Document, app.Document{}
+	for _, capability := range d.AddCapabilities {
+		if !capability.has(givenPart) {
+			shown.AddCapabilities = append(shown.AddCapabilities, capability.Value())
+		}
 	}
+	warn("cap_add", shown.Relaxed().Any(), joined(d.AddCapabilities...).Hidden())
+	warn("security_opt", d.GainNewPrivileges.Value && len(d.GainNewPrivileges.Given) == 0, d.GainNewPrivileges.Given)
 }
 
 // optionsOf returns the options of a service, each one for the document of its app. No
@@ -154,7 +164,7 @@ func (c *converter) optionsOf(name string) []documentOption {
 			document.Volumes = append(document.Volumes, app.UsedVolume{Name: volume.Volume, Folder: path.Clean(volume.Folder.Value())})
 		}})
 	}
-	if check := d.HealthCheck; check != nil {
+	if check := d.HealthCheck.created(); check != nil {
 		add("", func(document *app.Document) {
 			document.HealthCheck = &app.HealthCheck{
 				Disabled: check.Disabled.Value, Test: documentsOf(check.Test), Interval: timeText(check.Interval), Timeout: timeText(check.Timeout),

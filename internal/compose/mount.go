@@ -73,16 +73,19 @@ func notUsable(from Text, kind FoundKind) said {
 	return say("%s: %s", from, reason)
 }
 
+// mounted is something that a service has in a folder.
+type mounted struct {
+	types.ServiceVolumeConfig
+	loaded option
+	item   any // as the file has it
+}
+
 // mounts converts what a service has in its folders.
 func (s *service) mounts(key said, value any) {
 	items, isList := value.([]any)
 	if !isList {
 		s.stopAt(key, notCompose)
 		return
-	}
-	type mounted struct {
-		loaded option
-		mount  types.ServiceVolumeConfig
 	}
 	var all []*mounted
 	for _, item := range items {
@@ -92,16 +95,28 @@ func (s *service) mounts(key said, value any) {
 		}
 		for _, mount := range loaded.Volumes {
 			// As in Compose, the last one at a path of the container wins.
-			all = slices.DeleteFunc(all, func(m *mounted) bool { return path.Clean(m.mount.Target) == path.Clean(mount.Target) })
-			all = append(all, &mounted{loaded, mount})
+			all = slices.DeleteFunc(all, func(m *mounted) bool { return path.Clean(m.Target) == path.Clean(mount.Target) })
+			all = append(all, &mounted{mount, loaded, item})
 		}
 	}
 	for _, one := range all {
-		s.mount(key, one.loaded, one.mount)
+		s.mount(key, one.loaded, one)
 	}
 }
 
-func (s *service) mount(key said, loaded option, mount types.ServiceVolumeConfig) {
+// hidesReadOnly reports whether the .env says if a mount is only to read, in read_only or
+// in the options at the end of a text such as data:/data:ro.
+func (s *service) hidesReadOnly(key said, mount *mounted) bool {
+	if _, isText := mount.item.(string); !isText {
+		return len(s.givenIn(key, mount.item, "read_only")) != 0
+	}
+	text := mount.loaded.texts[0]
+	value := text.Value()
+	options := strings.LastIndex(value, ":") + 1
+	return !path.IsAbs(value[options:]) && text.slice(options, len(value)).has(givenPart)
+}
+
+func (s *service) mount(key said, loaded option, mount *mounted) {
 	from := loaded.text(mount.Source)
 	if base := path.Base(mount.Source); base == "docker.sock" || base == "podman.sock" {
 		s.stopAt(key, say("%s: %s", from, said(engineApp)), say("--without %s", written(s.name)))
@@ -125,11 +140,17 @@ func (s *service) mount(key said, loaded option, mount types.ServiceVolumeConfig
 			return
 		}
 		made := Tmpfs{Folder: loaded.cleaned(mount.Target)}
-		if mount.Tmpfs != nil && mount.Tmpfs.Size != 0 {
+		ofFile, _ := mount.item.(map[string]any)
+		options, _ := ofFile["tmpfs"].(map[string]any)
+		if mount.Tmpfs != nil && options["size"] != nil {
 			made.Size = number(loaded, int64(mount.Tmpfs.Size))
 		}
-		if mount.Tmpfs != nil && mount.Tmpfs.Mode != 0 {
-			made.Mode = loaded.changed(fmt.Sprintf("%03o", mount.Tmpfs.Mode))
+		if mount.Tmpfs != nil && options["mode"] != nil {
+			mode := ""
+			if mount.Tmpfs.Mode != 0 {
+				mode = fmt.Sprintf("%03o", mount.Tmpfs.Mode)
+			}
+			made.Mode = loaded.changed(mode)
 		}
 		s.document.Tmpfs = append(s.document.Tmpfs, made)
 	default:
@@ -138,7 +159,7 @@ func (s *service) mount(key said, loaded option, mount types.ServiceVolumeConfig
 }
 
 // namedVolume puts a volume of the project in the app.
-func (s *service) namedVolume(key said, loaded option, mount types.ServiceVolumeConfig) {
+func (s *service) namedVolume(key said, loaded option, mount *mounted) {
 	if mount.Source == "" {
 		// The volume of Docker has no name. Nori needs one.
 		s.addVolume(key, "of "+s.name+" "+mount.Target, Text{}, loaded, mount, Text{})
@@ -201,7 +222,7 @@ func (s *service) volumeName(wanted, target Text) string {
 
 // addVolume puts a volume in the app. What it comes from is the same for every service
 // that shares it.
-func (s *service) addVolume(key said, source string, wanted Text, loaded option, mount types.ServiceVolumeConfig, folder Text) {
+func (s *service) addVolume(key said, source string, wanted Text, loaded option, mount *mounted, folder Text) {
 	if !s.claim(key, mount.Target) {
 		return
 	}
@@ -218,7 +239,7 @@ func (s *service) addVolume(key said, source string, wanted Text, loaded option,
 	if !slices.Contains(volume.Apps, s.name) {
 		volume.Apps = append(volume.Apps, s.name)
 	}
-	if mount.ReadOnly {
+	if mount.ReadOnly || s.hidesReadOnly(key, mount) {
 		s.differ(s.name, key, say("the app can also write in the volume %s, because no volume of Nori is only to read", written(volume.Name)))
 	}
 	s.document.Volumes = append(s.document.Volumes, Mount{Volume: volume.Name, Folder: loaded.text(mount.Target)})
@@ -234,7 +255,7 @@ func (c *converter) hasVolume(name string) bool {
 }
 
 // pathMount converts a file or a folder that Docker takes from the machine.
-func (s *service) pathMount(key said, loaded option, mount types.ServiceVolumeConfig) {
+func (s *service) pathMount(key said, loaded option, mount *mounted) {
 	from, target := loaded.text(mount.Source), loaded.cleaned(mount.Target)
 	clean := path.Clean(mount.Source)
 	uses := s.folderUses(from)
@@ -261,7 +282,7 @@ func (s *service) pathMount(key said, loaded option, mount types.ServiceVolumeCo
 	const correctPath said = "correct the path in volumes of the Compose file"
 	switch {
 	case found.Kind == FoundFile:
-		if !mount.ReadOnly {
+		if !mount.ReadOnly || s.hidesReadOnly(key, mount) {
 			s.differ(s.name, key, say("the app can only read %s, a configuration file", from))
 		}
 		s.addFile(key, File{Path: target, Content: found.Content, From: from, Executable: Number[bool]{Value: found.Executable}})
@@ -352,6 +373,7 @@ func (s *service) addFile(key said, file File) {
 type shared struct {
 	types.FileReferenceConfig
 	loaded option
+	item   any    // as the service has it
 	text   Text   // its content
 	from   Text   // path beside the Compose file, if any
 	origin Origin // of the content
@@ -383,7 +405,7 @@ func (s *service) sharedFiles(key said, value any) []*shared {
 				continue
 			}
 			if one, ok := s.sharedFile(key, reference.Source); ok {
-				one.FileReferenceConfig, one.loaded = reference, loaded
+				one.FileReferenceConfig, one.loaded, one.item = reference, loaded, item
 				all = append(all, &one)
 			}
 		}
@@ -460,7 +482,8 @@ func (s *service) configs(key said, value any) {
 		if target == "" {
 			target = "/" + one.Source
 		}
-		if one.UID != "" && one.UID != "0" || one.GID != "" && one.GID != "0" {
+		isGiven := len(s.givenIn(key, one.item, "uid")) != 0 || len(s.givenIn(key, one.item, "gid")) != 0
+		if isGiven || one.UID != "" && one.UID != "0" || one.GID != "" && one.GID != "0" {
 			s.differ(s.name, key, say("the file of %s belongs to root, and the app can only read it", written(one.Source)))
 		}
 		isRun := Number[bool]{Value: one.isRun}

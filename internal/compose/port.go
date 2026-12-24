@@ -39,7 +39,7 @@ func (s *service) portsOf(key said, value any) {
 			s.stopAt(key, "an app opens its ports only over TCP")
 			continue
 		}
-		ofApp, ofMachine := s.givenPorts(item, loaded)
+		ofApp, ofMachine, ofAddress := s.givenPorts(item, loaded)
 		for _, port := range loaded.Ports {
 			first, last, err := portRange(port.Published)
 			if err != nil || port.Target > app.LastPort {
@@ -48,7 +48,7 @@ func (s *service) portsOf(key said, value any) {
 				continue
 			}
 			address, err := netip.ParseAddr(port.HostIP)
-			isOpen = isOpen || err != nil || !address.IsLoopback()
+			isOpen = isOpen || err != nil || !address.IsLoopback() || len(ofAddress) != 0
 			s.ports = append(s.ports, &wantedPort{service: s.name, index: len(s.document.Ports), first: first, last: last})
 			s.document.Ports = append(s.document.Ports, Port{
 				Container: Number[int]{int(port.Target), ofApp}, Machine: Number[int]{Given: ofMachine},
@@ -65,25 +65,19 @@ func isNotTCP(port types.ServicePortConfig) bool {
 }
 
 // givenPorts returns the names of the variables of the .env that give the port of the
-// app, and the one of the machine.
-func (s *service) givenPorts(item any, loaded option) (ofApp, ofMachine []string) {
-	configuration, isLong := item.(map[string]any)
-	if !isLong {
+// app, the one of the machine, and the address of the machine.
+func (s *service) givenPorts(item any, loaded option) (ofApp, ofMachine, ofAddress []string) {
+	if _, isLong := item.(map[string]any); !isLong {
 		if len(loaded.texts) == 0 {
-			return nil, nil // a number, which has no variables
+			return nil, nil, nil // a number, which has no variables
 		}
 		text := loaded.texts[0]
 		value := text.Value()
 		colon := strings.LastIndex(value, ":") // what is before it is of the machine
-		return text.slice(colon+1, len(value)).Hidden(), text.slice(0, max(colon, 0)).Hidden()
+		machine := value[:max(colon, 0)]
+		return text.slice(colon+1, len(value)).Hidden(), text.slice(0, len(machine)).Hidden(), text.slice(0, max(strings.LastIndex(machine, ":"), 0)).Hidden()
 	}
-	for key, given := range map[string]*[]string{"target": &ofApp, "published": &ofMachine} {
-		if text, isText := configuration[key].(string); isText {
-			found, _ := s.expandPlain("ports", text)
-			*given = found.Hidden()
-		}
-	}
-	return ofApp, ofMachine
+	return s.givenIn("ports", item, "target"), s.givenIn("ports", item, "published"), s.givenIn("ports", item, "host_ip")
 }
 
 // portRange reads the port of the machine in the file, which can be a range to choose
@@ -250,11 +244,11 @@ func (c *converter) portOf(wanted *wantedPort) *Port {
 // the port that the file asks for are the given ones.
 func (w *wantedPort) whyMoved(chosen int, given []string) said {
 	switch {
-	case w.first == 0:
-		return say("the file does not say which port of the machine to use, so it is %s", amount(chosen))
 	case len(given) != 0:
 		// The exact reason would say something about the port.
 		return say("it is %s, because the machine cannot open the port that %s gives, or something has it already", amount(chosen), listed(given))
+	case w.first == 0:
+		return say("the file does not say which port of the machine to use, so it is %s", amount(chosen))
 	}
 	asked := amount(w.first)
 	if w.last != w.first {

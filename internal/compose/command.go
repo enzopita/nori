@@ -176,10 +176,8 @@ func (s *service) command(key said, value any) {
 			s.stopAt(key, reason(err))
 			return
 		}
-		for _, p := range text.parts {
-			if p.kind == secretPart && strings.ContainsAny(p.value, splitters) {
-				s.differ(s.name, key, say("Docker would split the value of %s, because of its spaces, quotes or symbols. Nori keeps it whole", written(p.name)))
-			}
+		for _, name := range text.names(secretPart) { // each one, or the plan would say something about its value
+			s.differ(s.name, key, say("Docker would split the value of %s if it has spaces, quotes or symbols. Nori keeps it whole", written(name)))
 		}
 		words = append(words, split...)
 	case []any:
@@ -205,9 +203,6 @@ func (s *service) command(key said, value any) {
 	}
 	s.document.Command = words
 }
-
-// splitters are the characters that Compose does not take for part of a word.
-const splitters = " \t\r\n\\\"'`();&|<>"
 
 var errNotWords = errors.New("it is not a command that Compose can split into words")
 
@@ -321,39 +316,66 @@ func (s *service) healthCheck(key said, value any) {
 			return
 		}
 	}
-	check, found := &HealthCheck{}, loaded.HealthCheck
+	found := loaded.HealthCheck
 	if found == nil {
 		found = &types.HealthCheckConfig{}
 	}
 	test, isWhole := s.healthTest(configuration["test"])
-	switch {
-	case !isWhole:
+	if !isWhole {
 		return
-	case found.Disable || len(test) == 1 && test[0].Value() == "NONE":
-		s.document.HealthCheck = &HealthCheck{Disabled: Number[bool]{Value: true, Given: append(loaded.given(), joined(test...).Hidden()...)}}
-		s.readChecks[s.name] = true
-		return
-	case len(times) == 1 && times["disable"] != nil && len(test) == 0:
-		s.readChecks[s.name] = true // it is not disabled, and says nothing else
-		return
-	case len(test) == 0:
+	}
+	given := func(name string) []string { return s.givenIn(key, configuration, name) }
+	check := &HealthCheck{Test: test, Disabled: Number[bool]{found.Disable, given("disable")}}
+	if len(test) == 1 && test[0].Value() == "NONE" {
+		check.Test, check.Disabled = nil, Number[bool]{true, test[0].Hidden()}
+	}
+	if len(check.Test) == 0 && !check.Disabled.Value && (len(times) != 1 || times["disable"] == nil) {
 		s.stopAt("healthcheck.test", "it is missing, and Nori does not know the one of the image")
 		return
 	}
-	check.Test = test
-	check.Interval, check.Timeout, check.StartPeriod = timeOf(loaded, found.Interval), timeOf(loaded, found.Timeout), timeOf(loaded, found.StartPeriod)
+	s.readChecks[s.name] = true
+	if len(check.Disabled.Given) == 0 { // or the plan has all of it, whatever the .env says
+		if created := check.created(); created == nil || created.Disabled.Value {
+			s.document.HealthCheck = created
+			return
+		}
+	}
+	check.Interval, check.Timeout = timeOf(found.Interval, given("interval")), timeOf(found.Timeout, given("timeout"))
+	check.StartPeriod = timeOf(found.StartPeriod, given("start_period"))
 	if found.Retries != nil {
-		check.Retries = number(loaded, *found.Retries)
+		check.Retries = Number[uint64]{*found.Retries, given("retries")}
 	}
 	s.document.HealthCheck = check
-	s.readChecks[s.name] = true
 }
 
-func timeOf(o option, value *types.Duration) Number[time.Duration] {
+// created returns the health check that the app is created with, or nil for none. While the
+// .env decides whether there is one, the plan has more.
+func (h *HealthCheck) created() *HealthCheck {
+	switch {
+	case h == nil, !h.Disabled.Value && len(h.Test) == 0:
+		return nil
+	case h.Disabled.Value:
+		return &HealthCheck{Disabled: h.Disabled}
+	}
+	check := *h
+	check.Test = forShell(h.Test)
+	return &check
+}
+
+// forShell returns a test as the document of an app has it, which takes only one text for
+// the shell.
+func forShell(test []Text) []Text {
+	if test[0].Value() != "CMD-SHELL" || len(test) <= 2 {
+		return test
+	}
+	return append([]Text{literal("CMD"), literal("/bin/sh"), literal("-c")}, test[1:]...)
+}
+
+func timeOf(value *types.Duration, given []string) Number[time.Duration] {
 	if value == nil {
 		return Number[time.Duration]{}
 	}
-	return number(o, time.Duration(*value))
+	return Number[time.Duration]{time.Duration(*value), given}
 }
 
 func (s *service) healthTest(value any) ([]Text, bool) {
@@ -382,10 +404,10 @@ func (s *service) healthTest(value any) ([]Text, bool) {
 			s.stopAt(key, "it has to start with CMD, CMD-SHELL or NONE")
 			return nil, false
 		}
-		if test[0].Value() == "CMD-SHELL" && len(test) > 2 { // the document of an app has only one text for the shell
-			test = append([]Text{literal("CMD"), literal("/bin/sh"), literal("-c")}, test[1:]...)
+		if test[0].has(givenPart) {
+			return test, true // the plan does not say what runs the test
 		}
-		return test, true
+		return forShell(test), true
 	default:
 		s.stopAt(key, notCompose)
 		return nil, false
@@ -414,8 +436,11 @@ func (s *service) folderInMemory(key said, loaded option, text string) {
 		return
 	}
 	made := Tmpfs{Folder: loaded.cleaned(folder)}
+	at, namesOption := len(folder)+len(":"), false
 	for option := range strings.SplitSeq(options, ",") {
 		name, value, _ := strings.Cut(option, "=")
+		namesOption = namesOption || loaded.texts[0].slice(at, at+len(name)).has(givenPart)
+		at += len(option) + len(",")
 		switch name {
 		case "size":
 			size, err := app.ParseSize(value)
@@ -432,6 +457,9 @@ func (s *service) folderInMemory(key said, loaded option, text string) {
 		default:
 			s.stopAt(key, "of the options of a folder in memory, Nori has only size and mode")
 		}
+	}
+	if namesOption { // so the plan cannot say which one it is
+		made.Size, made.Mode = number(loaded, made.Size.Value), loaded.changed(made.Mode.Value())
 	}
 	s.document.Tmpfs = append(s.document.Tmpfs, made)
 }

@@ -94,6 +94,55 @@ secrets: {tls_key: {file: ./tls.key}}
 	checkDocument(t, plan, "cache", app.Document{Image: "redis", HealthCheck: &app.HealthCheck{Disabled: true}})
 }
 
+func TestAppsAreCreatedWithWhatTheEnvDecides(t *testing.T) {
+	t.Parallel()
+	off := &app.HealthCheck{Disabled: true}
+	for name, test := range map[string]struct {
+		service, value string // what web has besides its image, and V
+		want           app.Document
+	}{
+		"a check that is on":                 {"healthcheck: {test: ping, interval: 5s, disable: '${V}'}", "false", app.Document{HealthCheck: &app.HealthCheck{Test: []string{"CMD-SHELL", "ping"}, Interval: "5s"}}},
+		"a check that is off":                {"healthcheck: {test: ping, interval: 5s, disable: '${V}'}", "true", app.Document{HealthCheck: off}},
+		"a check that is off without a test": {"healthcheck: {interval: 5s, disable: '${V}'}", "true", app.Document{HealthCheck: off}},
+		"the check of the image":             {"healthcheck: {disable: '${V}'}", "false", app.Document{}},
+		"no check of the image":              {"healthcheck: {disable: '${V}'}", "true", app.Document{HealthCheck: off}},
+		"a test that is NONE":                {"healthcheck: {test: ['${V}']}", "NONE", app.Document{HealthCheck: off}},
+		"a test without a shell":             {"healthcheck: {test: ['${V}', ping, a]}", "CMD", app.Document{HealthCheck: &app.HealthCheck{Test: []string{"CMD", "ping", "a"}}}},
+		"a test with a shell":                {"healthcheck: {test: ['${V}', ping, a]}", "CMD-SHELL", app.Document{HealthCheck: &app.HealthCheck{Test: []string{"CMD", "/bin/sh", "-c", "ping", "a"}}}},
+		"a job with a check that is on":      {"restart: 'no', healthcheck: {test: ping, disable: '${V}'}", "false", app.Document{Job: true}},
+		"a job with a check that is off":     {"restart: 'no', healthcheck: {test: ping, disable: '${V}'}", "true", app.Document{Job: true}},
+		"new privileges":                     {"security_opt: ['no-new-privileges:${V}']", "false", app.Document{GainNewPrivileges: true}},
+		"no new privileges":                  {"security_opt: ['no-new-privileges:${V}']", "true", app.Document{}},
+		"memory without a size":              {"volumes: [{type: tmpfs, target: /run, tmpfs: {size: '${V}'}}]", "0", app.Document{Tmpfs: []app.Tmpfs{{Folder: "/run"}}}},
+		"memory with a size":                 {"volumes: [{type: tmpfs, target: /run, tmpfs: {size: '${V}'}}]", "1048576", app.Document{Tmpfs: []app.Tmpfs{{Folder: "/run", Size: 1 << 20}}}},
+		"memory without a mode":              {"volumes: [{type: tmpfs, target: /run, tmpfs: {mode: '${V}'}}]", "0", app.Document{Tmpfs: []app.Tmpfs{{Folder: "/run"}}}},
+		"memory with an option of Podman":    {"tmpfs: '/run:${V}'", "rw", app.Document{Tmpfs: []app.Tmpfs{{Folder: "/run"}}}},
+		"memory with a mode as an option":    {"tmpfs: '/run:${V}'", "mode=700", app.Document{Tmpfs: []app.Tmpfs{{Folder: "/run", Mode: "700"}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := planOf(t, compose.Source{File: "services: {web: {image: nginx, " + test.service + "}}", Found: env("V=" + test.value)}, compose.Choices{})
+			test.want.Image = "nginx"
+			checkDocument(t, plan, "web", test.want)
+		})
+	}
+}
+
+func TestSecretsOfACheckThatTheEnvTurnsOffStopNothing(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]string{
+		"in the name of the program": "[CMD, '${PASSWORD}']",
+		"right after a $":            "'ping $$${PASSWORD}'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			file := "services: {web: {image: nginx, healthcheck: {test: " + test + ", disable: '${V}'}}}"
+			plan := planOf(t, compose.Source{File: file, Found: env("PASSWORD=correct-horse\nV=true")}, compose.Choices{})
+			checkDocument(t, plan, "web", app.Document{Image: "nginx", HealthCheck: &app.HealthCheck{Disabled: true}})
+		})
+	}
+}
+
 func TestWhatNoDocumentCanHaveStopsTheImport(t *testing.T) {
 	t.Parallel()
 	large := strings.Repeat("a", 128<<10)
