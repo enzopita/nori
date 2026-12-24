@@ -438,7 +438,7 @@ services:
 	if len(plan.Differences) != 0 {
 		t.Errorf("the differences are %+v, want none", plan.Differences)
 	}
-	if !appOf(t, plan, "web").Document.Init.Value {
+	if !appOf(t, plan, "web").Document.Init {
 		t.Errorf("the app does not have what an anchor of YAML gives it")
 	}
 }
@@ -482,17 +482,17 @@ services:
 		"user":              {document.User, "1000:1000"},
 		"working directory": {document.WorkingDirectory, "/app"},
 		"stop signal":       {document.StopSignal, "SIGINT"},
-		"stop timeout":      {document.StopTimeout.Value, "1m30s"},
-		"init":              {document.Init.Value, true},
-		"read only":         {document.ReadOnly.Value, true},
-		"memory":            {document.Memory.Value, 512 << 20},
-		"CPUs":              {document.CPUs.Value, 0.1},
-		"processes":         {document.Processes.Value, 200},
-		"shm_size":          {document.ShmSize.Value, 1 << 30},
+		"stop timeout":      {document.StopTimeout, "1m30s"},
+		"init":              {document.Init, true},
+		"read only":         {document.ReadOnly, true},
+		"memory":            {document.Memory, 512 << 20},
+		"CPUs":              {document.CPUs, 0.1},
+		"processes":         {document.Processes, 200},
+		"shm_size":          {document.ShmSize, 1 << 30},
 		"files":             {document.Ulimits[0].Name, "nofile"},
-		"soft limit":        {document.Ulimits[0].Soft.Value, 1024},
-		"hard limit":        {document.Ulimits[0].Hard.Value, 2048},
-		"single limit":      {document.Ulimits[1].Hard.Value, 100},
+		"soft limit":        {document.Ulimits[0].Soft, 1024},
+		"hard limit":        {document.Ulimits[0].Hard, 2048},
+		"single limit":      {document.Ulimits[1].Hard, 100},
 		"extra hosts":       {document.ExtraHosts, "[{host.docker.internal host-gateway}]"},
 		"more capabilities": {document.AddCapabilities, "[NET_ADMIN]"},
 		"less capabilities": {document.DropCapabilities, "[ALL]"},
@@ -500,10 +500,10 @@ services:
 		"entrypoint":        {fmt.Sprintf("%q", document.Entrypoint), `["/entry" "a b"]`},
 		"command":           {fmt.Sprintf("%q", document.Command), `["serve" "--name" "two words"]`},
 		"health check":      {fmt.Sprintf("%q", document.HealthCheck.Test), `["CMD-SHELL" "curl -f http://localhost || exit 1"]`},
-		"interval":          {document.HealthCheck.Interval.Value, "10s"},
-		"timeout":           {document.HealthCheck.Timeout.Value, "5s"},
-		"retries":           {document.HealthCheck.Retries.Value, 5},
-		"start period":      {document.HealthCheck.StartPeriod.Value, "1m0s"},
+		"interval":          {document.HealthCheck.Interval, "10s"},
+		"timeout":           {document.HealthCheck.Timeout, "5s"},
+		"retries":           {document.HealthCheck.Retries, 5},
+		"start period":      {document.HealthCheck.StartPeriod, "1m0s"},
 	} {
 		t.Run(option, func(t *testing.T) {
 			t.Parallel()
@@ -564,7 +564,7 @@ func TestAnAppAlwaysHasALimitOfProcesses(t *testing.T) {
 			if want := (finding{"web", test.key, "2048", ""}); !want.isIn(plan.Differences) {
 				t.Errorf("the differences are %+v, want %+v", plan.Differences, want)
 			}
-			if got := appOf(t, plan, "web").Document.Processes.Value; got != 0 {
+			if got := appOf(t, plan, "web").Document.Processes; got != 0 {
 				t.Errorf("the app can have %d processes, want the limit of every app", got)
 			}
 		})
@@ -582,14 +582,14 @@ func TestLimitsOfDeploy(t *testing.T) {
 	t.Parallel()
 	const file = "services: {web: {image: nginx, deploy: {resources: {limits: {cpus: '0.5', memory: 1G, pids: 50}}}}}"
 	document := appOf(t, planOf(t, source(file, nil), compose.Choices{}), "web").Document
-	if document.CPUs.Value != 0.5 {
-		t.Errorf("the app can use %v CPUs, want 0.5", document.CPUs.Value)
+	if document.CPUs != 0.5 {
+		t.Errorf("the app can use %v CPUs, want 0.5", document.CPUs)
 	}
-	if document.Memory.Value != 1<<30 {
-		t.Errorf("the app can use %d bytes, want 1 GiB", document.Memory.Value)
+	if document.Memory != 1<<30 {
+		t.Errorf("the app can use %d bytes, want 1 GiB", document.Memory)
 	}
-	if document.Processes.Value != 50 {
-		t.Errorf("the app can have %d processes, want 50", document.Processes.Value)
+	if document.Processes != 50 {
+		t.Errorf("the app can have %d processes, want 50", document.Processes)
 	}
 }
 
@@ -631,18 +631,13 @@ func TestProtectionsThatAFileRelaxesAreWarnings(t *testing.T) {
 	}
 }
 
-func TestProtectionsThatTheEnvCanRelaxAreWarnings(t *testing.T) {
+func TestCapabilitiesOfTheEnvAreWarnings(t *testing.T) {
 	t.Parallel()
-	for name, test := range map[string]struct{ key, service, value string }{
-		"a capability of every app": {"cap_add", "cap_add: ['${V}']", "CHOWN"},
-		"a capability of no app":    {"cap_add", "cap_add: ['${V}']", "NET_ADMIN"},
-		"no new privileges":         {"security_opt", "security_opt: ['no-new-privileges:${V}']", "true"},
-		"new privileges":            {"security_opt", "security_opt: ['no-new-privileges:${V}']", "false"},
-	} {
+	for name, capability := range map[string]string{"of every app": "CHOWN", "of no app": "NET_ADMIN"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			plan := planOf(t, compose.Source{File: "services: {web: {image: nginx, " + test.service + "}}", Found: env("V=" + test.value)}, compose.Choices{})
-			if want := (finding{"web", test.key, "depending on the value of V, it relaxes a protection", ""}); !want.isIn(plan.Warnings) {
+			plan := planOf(t, compose.Source{File: "services: {web: {image: nginx, cap_add: ['${V}']}}", Found: env("V=" + capability)}, compose.Choices{})
+			if want := (finding{"web", "cap_add", "depending on the value of V, it relaxes a protection", ""}); !want.isIn(plan.Warnings) {
 				t.Errorf("the warnings are %+v, want %+v", plan.Warnings, want)
 			}
 		})

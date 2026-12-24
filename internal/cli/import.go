@@ -55,7 +55,7 @@ Without a path, it takes the Compose file of this folder. It sends the server th
 file, the .env beside it and the files that it names, only from inside its folder,
 with at most 4 MiB. It uses no variable of your shell.
 
-The plan never shows a value that comes from the .env, or that looks like a secret.
+The plan never shows a text that comes from the .env, or a value that looks like a secret.
 To change a choice Nori made, run the command again with the option the plan names.
 Nori makes the whole plan again. Check "Before you import" for details that depend
 on the files you supplied. In a terminal, it asks for the values that are missing. A
@@ -471,20 +471,11 @@ func showApp(text *strings.Builder, a *api.PlannedApp) {
 			fmt.Fprintf(text, "%s:\n  %s\n", title, strings.Join(lines, "\n  "))
 		}
 	}
-	hidden := map[string]string{}
-	var fromEnv, ports, volumes, files []string
-	for _, option := range a.Hidden {
-		hidden[option.Option] = "${" + strings.Join(option.Variables, "}, ${") + "}"
-		if !strings.HasPrefix(option.Option, "ports.") {
-			fromEnv = append(fromEnv, option.Option+": "+printable(hidden[option.Option]))
-		}
-	}
-	for i, port := range a.Document.Ports {
-		at := fmt.Sprintf("ports.%d.", i)
-		of := func(name string, number int) string { return printable(cmp.Or(hidden[at+name], strconv.Itoa(number))) }
-		line := of("container", port.Container) + " without a port of the machine" // the plan says why
-		if machine := of("machine", port.Machine); machine != "0" {
-			line = "127.0.0.1:" + machine + "->" + of("container", port.Container)
+	var ports, volumes, files []string
+	for _, port := range a.Document.Ports {
+		line := fmt.Sprintf("%s->%d", port.Address(), port.Container)
+		if port.Machine == 0 { // the plan says why
+			line = fmt.Sprintf("%d without a port of the machine", port.Container)
 		}
 		ports = append(ports, line)
 	}
@@ -505,5 +496,4 @@ func showApp(text *strings.Builder, a *api.PlannedApp) {
 		shownVariables(a.Document.Variables) + shownSecretFiles(a.Document.SecretFiles))
 	list("Volumes", volumes)
 	list("Files", files)
-	list("Given by the .env", fromEnv)
 }

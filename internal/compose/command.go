@@ -324,45 +324,22 @@ func (s *service) healthCheck(key said, value any) {
 	if !isWhole {
 		return
 	}
-	given := func(name string) []string { return s.givenIn(key, configuration, name) }
-	check := &HealthCheck{Test: test, Disabled: Number[bool]{found.Disable, given("disable")}}
-	if len(test) == 1 { // NONE says that there is none. If the .env decides that, the plan shows neither
-		check.Disabled = Number[bool]{found.Disable || test[0].Value() == "NONE", withNames(check.Disabled.Given, test[0].Hidden())}
-		if test[0].Value() == "NONE" && !test[0].has(givenPart) {
-			check.Test = nil
-		}
-	}
-	if len(check.Test) == 0 && !check.Disabled.Value && (len(times) != 1 || times["disable"] == nil) {
+	isDisabled := found.Disable || len(test) == 1 && test[0].Value() == "NONE" // which says that there is none
+	if len(test) == 0 && !isDisabled && (len(times) != 1 || times["disable"] == nil) {
 		s.stopAt("healthcheck.test", "it is missing, and Nori does not know the one of the image")
 		return
 	}
 	s.readChecks[s.name] = true
-	if len(check.Disabled.Given) == 0 { // or the plan has all of it, whatever the .env says
-		if created := check.created(); created == nil || created.Disabled.Value {
-			s.document.HealthCheck = created
-			return
-		}
-	}
-	check.Interval, check.Timeout = timeOf(found.Interval, given("interval")), timeOf(found.Timeout, given("timeout"))
-	check.StartPeriod = timeOf(found.StartPeriod, given("start_period"))
-	if found.Retries != nil {
-		check.Retries = Number[uint64]{*found.Retries, given("retries")}
-	}
-	s.document.HealthCheck = check
-}
-
-// created returns the health check that the app is created with, or nil for none. While the
-// .env decides whether there is one, the plan has more.
-func (h *HealthCheck) created() *HealthCheck {
 	switch {
-	case h == nil, !h.Disabled.Value && len(h.Test) == 0:
-		return nil
-	case h.Disabled.Value:
-		return &HealthCheck{Disabled: h.Disabled}
+	case isDisabled:
+		s.document.HealthCheck = &HealthCheck{Disabled: true}
+	case len(test) != 0:
+		check := &HealthCheck{Test: test, Interval: timeOf(found.Interval), Timeout: timeOf(found.Timeout), StartPeriod: timeOf(found.StartPeriod)}
+		if found.Retries != nil {
+			check.Retries = *found.Retries
+		}
+		s.document.HealthCheck = check
 	}
-	check := *h
-	check.Test = forShell(h.Test)
-	return &check
 }
 
 // forShell returns a test as the document of an app has it, which takes only one text for
@@ -374,11 +351,11 @@ func forShell(test []Text) []Text {
 	return append([]Text{literal("CMD"), literal("/bin/sh"), literal("-c")}, test[1:]...)
 }
 
-func timeOf(value *types.Duration, given []string) Number[time.Duration] {
+func timeOf(value *types.Duration) time.Duration {
 	if value == nil {
-		return Number[time.Duration]{}
+		return 0
 	}
-	return Number[time.Duration]{time.Duration(*value), given}
+	return time.Duration(*value)
 }
 
 func (s *service) healthTest(value any) ([]Text, bool) {
@@ -406,9 +383,6 @@ func (s *service) healthTest(value any) ([]Text, bool) {
 		if len(test) == 0 || !slices.Contains([]string{"NONE", "CMD", "CMD-SHELL"}, test[0].Value()) {
 			s.stopAt(key, "it has to start with CMD, CMD-SHELL or NONE")
 			return nil, false
-		}
-		if test[0].has(givenPart) {
-			return test, true // the plan does not say what runs the test
 		}
 		return forShell(test), true
 	default:
@@ -439,18 +413,15 @@ func (s *service) folderInMemory(key said, loaded option, text string) {
 		return
 	}
 	made := Tmpfs{Folder: loaded.cleaned(folder)}
-	at, namesOption := len(folder)+len(":"), false
 	for option := range strings.SplitSeq(options, ",") {
 		name, value, _ := strings.Cut(option, "=")
-		namesOption = namesOption || loaded.texts[0].slice(at, at+len(name)).has(givenPart)
-		at += len(option) + len(",")
 		switch name {
 		case "size":
 			size, err := app.ParseSize(value)
 			if err != nil {
 				s.stopAt(key, reason(err))
 			}
-			made.Size = number(loaded, size)
+			made.Size = size
 		case "mode":
 			if len(value) > len("1777") {
 				value = strings.TrimPrefix(value, "0")
@@ -460,9 +431,6 @@ func (s *service) folderInMemory(key said, loaded option, text string) {
 		default:
 			s.stopAt(key, "of the options of a folder in memory, Nori has only size and mode")
 		}
-	}
-	if namesOption { // so the plan cannot say which one it is
-		made.Size, made.Mode = number(loaded, made.Size.Value), loaded.changed(made.Mode.Value())
 	}
 	s.document.Tmpfs = append(s.document.Tmpfs, made)
 }

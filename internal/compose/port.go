@@ -39,7 +39,6 @@ func (s *service) portsOf(key said, value any) {
 			s.stopAt(key, "an app opens its ports only over TCP")
 			continue
 		}
-		ofApp, ofMachine, ofAddress := s.givenPorts(item, loaded)
 		for _, port := range loaded.Ports {
 			first, last, err := portRange(port.Published)
 			if err != nil || port.Target > app.LastPort {
@@ -48,11 +47,9 @@ func (s *service) portsOf(key said, value any) {
 				continue
 			}
 			address, err := netip.ParseAddr(port.HostIP)
-			isOpen = isOpen || err != nil || !address.IsLoopback() || len(ofAddress) != 0
+			isOpen = isOpen || err != nil || !address.IsLoopback()
 			s.ports = append(s.ports, &wantedPort{service: s.name, index: len(s.document.Ports), first: first, last: last})
-			s.document.Ports = append(s.document.Ports, Port{
-				Container: Number[int]{int(port.Target), ofApp}, Machine: Number[int]{Given: ofMachine},
-			})
+			s.document.Ports = append(s.document.Ports, app.Port{Container: int(port.Target)})
 		}
 	}
 	if isOpen {
@@ -62,22 +59,6 @@ func (s *service) portsOf(key said, value any) {
 
 func isNotTCP(port types.ServicePortConfig) bool {
 	return port.Protocol != "" && port.Protocol != "tcp"
-}
-
-// givenPorts returns the names of the variables of the .env that give the port of the
-// app, the one of the machine, and the address of the machine.
-func (s *service) givenPorts(item any, loaded option) (ofApp, ofMachine, ofAddress []string) {
-	if _, isLong := item.(map[string]any); !isLong {
-		if len(loaded.texts) == 0 {
-			return nil, nil, nil // a number, which has no variables
-		}
-		text := loaded.texts[0]
-		value := text.Value()
-		colon := strings.LastIndex(value, ":") // what is before it is of the machine
-		machine := value[:max(colon, 0)]
-		return text.slice(colon+1, len(value)).Hidden(), text.slice(0, len(machine)).Hidden(), text.slice(0, max(strings.LastIndex(machine, ":"), 0)).Hidden()
-	}
-	return s.givenIn("ports", item, "target"), s.givenIn("ports", item, "published"), s.givenIn("ports", item, "host_ip")
 }
 
 // portRange reads the port of the machine in the file, which can be a range to choose
@@ -107,11 +88,6 @@ func portRange(text string) (first, last int, err error) {
 func (c *converter) choosePorts() {
 	owners := map[int]string{} // of the ports that the plan has already
 	unchosen := c.portsWithoutChoice(owners)
-	isHidden := func(wanted *wantedPort) bool { return len(c.portOf(wanted).Machine.Given) != 0 }
-	onMachine := "something on the machine"
-	if slices.ContainsFunc(unchosen, isHidden) {
-		onMachine = something // or whoever reads that it is not on the machine knows a hidden port
-	}
 	take := func(wanted *wantedPort, number int) error {
 		if owner := owners[number]; owner != "" {
 			return errors.New(owner + " has it already")
@@ -120,53 +96,47 @@ func (c *converter) choosePorts() {
 			return fmt.Errorf("the user nori cannot open a port below %d", app.FirstPort)
 		}
 		if !c.isFree(number) {
-			return errors.New(onMachine + " has it already")
+			return errors.New("something on the machine has it already")
 		}
 		owners[number] = wanted.service
-		if isHidden(wanted) {
-			owners[number] = something // the plan does not say which port this service has
-		}
 		return nil
 	}
 	var others []*wantedPort
 	for _, wanted := range unchosen {
 		port := c.portOf(wanted)
-		for number := wanted.first; number != 0 && number <= wanted.last && port.Machine.Value == 0; number++ {
+		for number := wanted.first; number != 0 && number <= wanted.last && port.Machine == 0; number++ {
 			err := take(wanted, number)
 			if err == nil {
-				port.Machine.Value = number
+				port.Machine = number
 			}
 			wanted.refused = cmp.Or(wanted.refused, err)
 		}
-		if port.Machine.Value == 0 {
+		if port.Machine == 0 {
 			others = append(others, wanted)
 		}
 	}
 	for _, wanted := range others {
 		port := c.portOf(wanted)
-		given := port.Machine.Given
-		// A port that is near the one of the .env would show it.
 		start := firstChosen
-		if wanted.first != 0 && len(given) == 0 {
+		if wanted.first != 0 {
 			start = wanted.first + 1
 			if wanted.first < 1024 {
 				start = firstChosen + wanted.first // 80 becomes 8080
 			}
 		}
-		port.Machine = Number[int]{}
 		// The ones before count too, if everything after is taken.
 		for _, from := range []int{start, firstChosen, app.FirstPort} {
-			for number := from; number <= app.LastPort && port.Machine.Value == 0; number++ {
+			for number := from; number <= app.LastPort && port.Machine == 0; number++ {
 				if take(wanted, number) == nil {
-					port.Machine.Value = number
+					port.Machine = number
 				}
 			}
 		}
-		if port.Machine.Value == 0 {
+		if port.Machine == 0 {
 			c.stop(wanted.service, "ports", "no port of 127.0.0.1 is free on the machine for this one")
 			continue
 		}
-		c.choose(wanted.service, "ports", wanted.whyMoved(port.Machine.Value, given), optionFor(wanted.service, port.Container))
+		c.choose(wanted.service, "ports", wanted.whyMoved(port.Machine), optionFor(wanted.service, port.Container))
 	}
 }
 
@@ -183,11 +153,8 @@ func (c *converter) portsWithoutChoice(owners map[int]string) []*wantedPort {
 		chosen[opened{choice.Service, choice.Container}]++
 	}
 	for _, wanted := range c.ports {
-		at := opened{wanted.service, c.portOf(wanted).Container.Value}
+		at := opened{wanted.service, c.portOf(wanted).Container}
 		inFile[at] = append(inFile[at], wanted)
-		if chosen[at] != 0 { // what the file says does not count
-			c.portOf(wanted).Machine = Number[int]{}
-		}
 	}
 	for _, choice := range c.choices.Ports {
 		at := opened{choice.Service, choice.Container}
@@ -209,7 +176,7 @@ func (c *converter) portsWithoutChoice(owners map[int]string) []*wantedPort {
 			stop("--port gives the same machine port to two mappings")
 		default:
 			owners[choice.Machine] = choice.Service
-			c.portOf(found[0]).Machine = Number[int]{Value: choice.Machine}
+			c.portOf(found[0]).Machine = choice.Machine
 			if !c.isFree(choice.Machine) {
 				stop("the machine port chosen with --port is already in use")
 				continue
@@ -218,17 +185,13 @@ func (c *converter) portsWithoutChoice(owners map[int]string) []*wantedPort {
 		}
 	}
 	return slices.DeleteFunc(slices.Clone(c.ports), func(wanted *wantedPort) bool {
-		return chosen[opened{wanted.service, c.portOf(wanted).Container.Value}] != 0
+		return chosen[opened{wanted.service, c.portOf(wanted).Container}] != 0
 	})
 }
 
 // optionFor returns the option that chooses the port of the machine for one of a service.
-func optionFor(service string, container Number[int]) said {
-	var number said = "<container-port>"
-	if len(container.Given) == 0 {
-		number = amount(container.Value)
-	}
-	return say("--port %s=<machine-port>:%s", written(service), number)
+func optionFor(service string, container int) said {
+	return say("--port %s=<machine-port>:%s", written(service), amount(container))
 }
 
 // isFree reports whether nothing on the machine has a port of 127.0.0.1.
@@ -236,18 +199,13 @@ func (c *converter) isFree(port int) bool {
 	return c.machine.FreePort == nil || c.machine.FreePort(port)
 }
 
-func (c *converter) portOf(wanted *wantedPort) *Port {
+func (c *converter) portOf(wanted *wantedPort) *app.Port {
 	return &c.apps[wanted.service].Document.Ports[wanted.index]
 }
 
-// whyMoved says why Nori chose a port of the machine. The variables of the .env that give
-// the port that the file asks for are the given ones.
-func (w *wantedPort) whyMoved(chosen int, given []string) said {
-	switch {
-	case len(given) != 0:
-		// The exact reason would say something about the port.
-		return say("it is %s, because the machine cannot open the port that %s gives, or something has it already", amount(chosen), listed(given))
-	case w.first == 0:
+// whyMoved says why Nori chose a port of the machine.
+func (w *wantedPort) whyMoved(chosen int) said {
+	if w.first == 0 {
 		return say("the file does not say which port of the machine to use, so it is %s", amount(chosen))
 	}
 	asked := amount(w.first)
@@ -256,9 +214,6 @@ func (w *wantedPort) whyMoved(chosen int, given []string) said {
 	}
 	return say("it is %s and not %s, because %s", amount(chosen), asked, reason(w.refused))
 }
-
-// something has a port that another app cannot have, and the plan does not say what it is.
-const something = "something"
 
 // firstChosen is where Nori starts to look for a port, unless the file has one.
 const firstChosen = 8000

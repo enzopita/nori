@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -306,15 +307,6 @@ func (s *service) canShow(key said, given []string) bool {
 	return false
 }
 
-// givenIn returns the names of the variables of the .env that give one key of an item, which
-// load took already.
-func (s *service) givenIn(key said, item any, name string) []string {
-	configuration, _ := item.(map[string]any)
-	text, _ := configuration[name].(string)
-	found, _ := s.expandPlain(key, text)
-	return found.Hidden()
-}
-
 // given returns the names of the variables of the .env that an option has.
 func (o option) given() []string {
 	var names []string
@@ -369,8 +361,6 @@ func (o option) changed(value string) Text {
 	}
 	return literal(value)
 }
-
-func number[T any](o option, value T) Number[T] { return Number[T]{value, o.given()} }
 
 func (s *service) image(key said, value any) {
 	text, isText := value.(string)
@@ -431,21 +421,21 @@ func (s *service) options(key said, value any) {
 		d.StopSignal = loaded.text(loaded.StopSignal)
 	case "stop_grace_period":
 		if loaded.StopGracePeriod != nil {
-			d.StopTimeout = number(loaded, time.Duration(*loaded.StopGracePeriod))
+			d.StopTimeout = time.Duration(*loaded.StopGracePeriod)
 		}
 	case "init":
-		d.Init = number(loaded, loaded.Init != nil && *loaded.Init)
+		d.Init = loaded.Init != nil && *loaded.Init
 	case "read_only":
-		d.ReadOnly = number(loaded, loaded.ReadOnly)
+		d.ReadOnly = loaded.ReadOnly
 	case "mem_limit":
-		setLimit(s, key, &d.Memory, number(loaded, int64(loaded.MemLimit)))
+		setLimit(s, key, &d.Memory, int64(loaded.MemLimit))
 	case "cpus":
-		setLimit(s, key, &d.CPUs, number(loaded, decimal(loaded.CPUS)))
+		setLimit(s, key, &d.CPUs, decimal(loaded.CPUS))
 	case "pids_limit":
-		setLimit(s, key, &d.Processes, number(loaded, loaded.PidsLimit))
+		setLimit(s, key, &d.Processes, loaded.PidsLimit)
 		s.limitsProcesses = true
 	case "shm_size":
-		d.ShmSize = number(loaded, int64(loaded.ShmSize))
+		d.ShmSize = int64(loaded.ShmSize)
 	case "ulimits":
 		s.ulimits(loaded)
 	case "extra_hosts":
@@ -460,7 +450,7 @@ func (s *service) options(key said, value any) {
 		s.deploy(loaded, value)
 	case "restart":
 		if !s.restartsAsInDeploy() {
-			s.restart(key, loaded.Restart, loaded.given())
+			s.restart(key, loaded.Restart)
 		}
 	case "network_mode":
 		s.networkMode(key, loaded.NetworkMode)
@@ -487,9 +477,7 @@ func (s *service) ulimits(loaded option) {
 		if limit.Single != 0 {
 			limit.Soft, limit.Hard = limit.Single, limit.Single
 		}
-		s.document.Ulimits = append(s.document.Ulimits, Ulimit{
-			Name: name, Soft: number(loaded, limit.Soft), Hard: number(loaded, limit.Hard),
-		})
+		s.document.Ulimits = append(s.document.Ulimits, app.Ulimit{Name: name, Soft: int64(limit.Soft), Hard: int64(limit.Hard)})
 	}
 }
 
@@ -523,7 +511,7 @@ func (s *service) protections(key said, loaded option) {
 				s.stopAt(key, "Nori only knows no-new-privileges here")
 			}
 		}
-		s.document.GainNewPrivileges = number(loaded, gains)
+		s.document.GainNewPrivileges = gains
 	}
 }
 
@@ -548,21 +536,20 @@ func (s *service) deploy(loaded option, value any) {
 		if condition == "none" {
 			condition = restartNo
 		}
-		ofFile, _ := value.(map[string]any)
-		s.restart("deploy.restart_policy", condition, s.givenIn("deploy", ofFile["restart_policy"], "condition"))
+		s.restart("deploy.restart_policy", condition)
 	}
 	limits, inFile := deploy.Resources.Limits, limitsOfDeploy(value)
 	if limits == nil {
 		return
 	}
 	if inFile["cpus"] != nil {
-		setLimit(s, "cpus", &s.document.CPUs, number(loaded, decimal(limits.NanoCPUs.Value())))
+		setLimit(s, "cpus", &s.document.CPUs, decimal(limits.NanoCPUs.Value()))
 	}
 	if inFile["memory"] != nil {
-		setLimit(s, "mem_limit", &s.document.Memory, number(loaded, int64(limits.MemoryBytes)))
+		setLimit(s, "mem_limit", &s.document.Memory, int64(limits.MemoryBytes))
 	}
 	if inFile["pids"] != nil {
-		setLimit(s, "pids_limit", &s.document.Processes, number(loaded, limits.Pids))
+		setLimit(s, "pids_limit", &s.document.Processes, limits.Pids)
 		s.limitsProcesses = true
 	}
 }
@@ -577,24 +564,20 @@ func limitsOfDeploy(deploy any) map[string]any {
 
 // setLimit gives an app a limit that the file can say in two places: its own key and
 // deploy. As in Compose, 0 is no limit, and two that are not the same are a mistake.
-func setLimit[T int64 | float64](s *service, key said, limit *Number[T], wanted Number[T]) {
-	if limit.Value != 0 && wanted.Value != 0 && limit.Value != wanted.Value {
+func setLimit[T int64 | float64](s *service, key said, limit *T, wanted T) {
+	if *limit != 0 && wanted != 0 && *limit != wanted {
 		s.stopAt(key, "it is not the same as deploy.resources.limits, and Compose accepts only one limit")
 	}
-	if wanted.Value != 0 {
-		limit.Value = wanted.Value
-	}
-	limit.Given = withNames(limit.Given, wanted.Given)
+	*limit = cmp.Or(wanted, *limit)
 }
 
-// checkProcesses says that an app has a limit of processes also if the file wants none. It
-// says so too if the .env decides, or whoever reads the plan could tell.
+// checkProcesses says that an app has a limit of processes also if the file wants none.
 func (s *service) checkProcesses() {
 	limit := &s.document.Processes
-	if s.limitsProcesses && (limit.Value <= 0 || len(limit.Given) != 0) {
+	if s.limitsProcesses && *limit <= 0 {
 		s.differ(s.name, s.limitKey(s.name, "pids_limit", "pids"), "an app always has a limit of processes and threads, which is 2048 without another one")
 	}
-	limit.Value = max(limit.Value, 0)
+	*limit = max(*limit, 0)
 }
 
 // restartsAsInDeploy reports whether deploy says when the service starts again. Compose then
@@ -607,15 +590,14 @@ func (s *service) restartsAsInDeploy() bool {
 // restartNo is the restart of a service that Docker never starts again.
 const restartNo = "no"
 
-// restart says when Docker starts the service again, and which variables of the .env give it.
-func (s *service) restart(key said, restart string, given []string) {
+// restart says when Docker starts the service again.
+func (s *service) restart(key said, restart string) {
 	if restart == restartNo {
 		s.runsOnce[s.name] = key
 		return
 	}
-	// With on-failure, nothing says what happens after the service ends well. What the .env
-	// gives counts as that too, or the plan would tell which one it is.
-	if len(given) == 0 && !strings.HasPrefix(restart, "on-failure") {
+	// With on-failure, nothing says what happens after the service ends well.
+	if !strings.HasPrefix(restart, "on-failure") {
 		s.runsAlways[s.name] = true
 	}
 	s.differ(s.name, key, whenItRuns)

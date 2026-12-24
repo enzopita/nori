@@ -105,7 +105,7 @@ func TestHealthChecks(t *testing.T) {
 			if check == nil {
 				t.Fatalf("the app has no health check")
 			}
-			if got := fmt.Sprintf("%q disabled %t", check.Test, check.Disabled.Value); got != test.want {
+			if got := fmt.Sprintf("%q disabled %t", check.Test, check.Disabled); got != test.want {
 				t.Errorf("the health check is %s, want %s", got, test.want)
 			}
 		})

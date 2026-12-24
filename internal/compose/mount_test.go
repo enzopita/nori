@@ -125,7 +125,7 @@ func TestFileBesideTheComposeFile(t *testing.T) {
 	if got := files[0].Content; got != "server {}" {
 		t.Errorf("the file has %q", got)
 	}
-	if !files[0].Executable.Value {
+	if !files[0].Executable {
 		t.Errorf("a program cannot run the file, and it could")
 	}
 	if len(plan.Volumes) != 0 {

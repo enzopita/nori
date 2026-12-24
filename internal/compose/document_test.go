@@ -114,8 +114,56 @@ func TestPlanShowsEveryOptionThatAnAppIsCreatedWith(t *testing.T) {
 	if !reflect.DeepEqual(web.Shown, want) {
 		t.Errorf("the plan shows\n%+v\nwant\n%+v", web.Shown, want)
 	}
-	if len(web.Hidden) != 0 {
-		t.Errorf("the plan hides %+v, and the .env gives only texts", web.Hidden)
+}
+
+// Whoever can read the project sees them in the app. A text of the .env can be a password
+// that nothing recognizes, and a number cannot.
+func TestPlanShowsTheNumbersOfTheEnv(t *testing.T) {
+	t.Parallel()
+	const file = `
+services:
+  web:
+    image: nginx
+    ports: ["${N}:${N}"]
+    mem_limit: ${N}m
+    cpus: ${N}
+    pids_limit: ${N}
+    shm_size: ${N}m
+    tmpfs: ["/run:size=${N}m"]
+    ulimits: {nofile: {soft: "${N}", hard: "${N}"}}
+    init: ${YES}
+    read_only: ${YES}
+    security_opt: ["no-new-privileges=${NO}"]
+    stop_grace_period: ${N}s
+    healthcheck: {test: check, interval: "${N}s", timeout: "${N}s", retries: "${N}", start_period: "${N}s"}
+    configs: [{source: conf, target: /conf, mode: "${MODE}"}]
+    secrets: [{source: key, target: /key, uid: "${N}", gid: "${N}", mode: "${MODE}"}]
+configs: {conf: {content: a}}
+secrets: {key: {content: hunter2hunter2}}
+`
+	plan := planOf(t, compose.Source{File: file, Found: env("N=90\nYES=true\nNO=false\nMODE=0500")}, compose.Choices{})
+
+	want := app.Document{
+		Image:             "nginx",
+		Ports:             []app.Port{{Container: 90, Machine: 90}},
+		Memory:            90 << 20,
+		CPUs:              90,
+		Processes:         90,
+		ShmSize:           90 << 20,
+		Tmpfs:             []app.Tmpfs{{Folder: "/run", Size: 90 << 20}},
+		Ulimits:           []app.Ulimit{{Name: "nofile", Soft: 90, Hard: 90}},
+		Init:              true,
+		ReadOnly:          true,
+		GainNewPrivileges: true,
+		StopTimeout:       "1m30s",
+		HealthCheck: &app.HealthCheck{
+			Test: []string{"CMD-SHELL", "check"}, Interval: "1m30s", Timeout: "1m30s", StartPeriod: "1m30s", Retries: 90,
+		},
+		Files:       []app.File{{Path: "/conf", Executable: true}},
+		SecretFiles: []app.SecretFile{{Secret: "key", Path: "/key", User: 90, Group: 90, Mode: "0500"}},
+	}
+	if shown := appOf(t, plan, "web").Shown; !reflect.DeepEqual(shown, want) {
+		t.Errorf("the plan shows\n%+v\nwant\n%+v", shown, want)
 	}
 }
 
@@ -153,9 +201,10 @@ func TestAppsAreCreatedWithWhatTheEnvDecides(t *testing.T) {
 	}
 }
 
-func TestSecretsOfACheckThatTheEnvTurnsOffStopNothing(t *testing.T) {
+func TestSecretsOfACheckThatTheEnvTurnsOffAreNotOfTheProject(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]string{
+		"where one can be":           "'ping ${PASSWORD}'",
 		"in the name of the program": "[CMD, '${PASSWORD}']",
 		"right after a $":            "'ping $$${PASSWORD}'",
 	} {
@@ -164,6 +213,9 @@ func TestSecretsOfACheckThatTheEnvTurnsOffStopNothing(t *testing.T) {
 			file := "services: {web: {image: nginx, healthcheck: {test: " + test + ", disable: '${V}'}}}"
 			plan := planOf(t, compose.Source{File: file, Found: env("PASSWORD=correct-horse\nV=true")}, compose.Choices{})
 			checkDocument(t, plan, "web", app.Document{Image: "nginx", HealthCheck: &app.HealthCheck{Disabled: true}})
+			if len(plan.Secrets) != 0 {
+				t.Errorf("the project would have the secrets %+v, want none", plan.Secrets)
+			}
 		})
 	}
 }
