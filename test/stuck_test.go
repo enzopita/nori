@@ -379,22 +379,47 @@ func TestInterruptedCreationGoesOnOncePodmanCanCheckTheApp(t *testing.T) {
 		"it does not run the health check":     {`healthcheck\ run\ *`, failsWith(saysOther, 125)},
 		"it does not answer to a health check": {`healthcheck\ run\ *`, hangs},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			i := startsInterruption(t)
-			started := i.createsWhileAway(0, "--health-timeout", "1s")
-			repair := i.web.breaksPodmanFor(test.commands, test.script)
+		for when, restarts := range map[string]int{"": 0, ", after the app ended by itself once": 1} {
+			t.Run(name+when, func(t *testing.T) {
+				t.Parallel()
+				i := startsInterruption(t)
+				started := i.createsWhileAway(0, "--health-timeout", "1s")
+				repair := i.web.breaksPodmanFor(test.commands, test.script)
+				if restarts > 0 {
+					i.web.startsAppAgain(started.AppID, restarts)
+				}
 
-			i.web.startAgent("agent")
-			i.admin.waitForReason(started.ID, endsUncompared)
-			repair()
-			if o := i.admin.ended(started.ID); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
-			if now := i.admin.appNow(); now.State != "healthy" {
-				t.Errorf("the app is %s, want healthy", now.State)
-			}
-		})
+				i.web.startAgent("agent")
+				i.admin.waitForReason(started.ID, endsUncompared)
+				repair()
+				if o := i.admin.ended(started.ID); o.Result != "succeeded" {
+					t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+				}
+				if now := i.admin.appNow(); now.State != "healthy" {
+					t.Errorf("the app is %s, want healthy", now.State)
+				}
+			})
+		}
+	}
+}
+
+// Podman has no container to check then, which says that the app is not ready.
+func TestInterruptedCreationEndsIfTheAppEndsWhilePodmanLooksAtIt(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	started := i.createsWhileAway(0)
+	i.web.breaksPodmanFor(`container\ inspect\ *`, waitsToGoOn+"\n"+failsWith("Error: no such container", 125))
+	asked := len(i.web.askedOfPodman())
+	i.web.startAgent("agent")
+	waitUntil(t, "Nori asks for the container", func() bool {
+		return slices.ContainsFunc(i.web.askedOfPodman()[asked:], func(command string) bool { return strings.HasPrefix(command, "container inspect ") })
+	})
+	i.web.endsApp(started.AppID, 1)
+	i.web.goesOn()
+
+	i.web.waitForRecord(started.ID, `"closed":true`)
+	if o := i.admin.operation(started.ID); o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
 	}
 }
 

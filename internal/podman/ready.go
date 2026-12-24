@@ -20,7 +20,7 @@ import (
 // container, which has startLimit of its own. An empty timeout is the one of an app whose
 // document has none.
 //
-// If Podman could not check the app when the limit came, that is no answerError.
+// If the app runs when the limit comes, and Podman could not check it, that is no answerError.
 func (o *operation) waitUntilReady(ctx context.Context, timeout string, since time.Time) error {
 	appID := o.order.App.ID
 	ready, err := time.ParseDuration(readyTime)
@@ -63,7 +63,7 @@ func (o *operation) waitUntilReady(ctx context.Context, timeout string, since ti
 		}
 		left := time.Until(check.deadline)
 		if left <= 0 {
-			return check.whyNotReady(now.failures, exitCode)
+			return check.whyNotReady(now, exitCode)
 		}
 		if err := wait(ctx, min(left, next)); err != nil {
 			return err
@@ -195,18 +195,18 @@ func isOfCheck(err error) bool {
 	return ended && exit.ExitCode() == 1 || strings.Contains(saidIn(err), "healthcheck command exceeded timeout")
 }
 
-// whyNotReady says why the app did not become ready in time. It ended by itself some
-// times, the last one with an exit code, or never.
-func (c *appCheck) whyNotReady(failures int, exitCode string) error {
-	// An app that ends by itself is not ready, also if Podman had no container to check then.
-	if c.isDamaged() || c.err != nil && failures == 0 {
+// whyNotReady says why the app, which is like this now, did not become ready in time. It ended
+// by itself some times, the last one with an exit code, or never.
+func (c *appCheck) whyNotReady(now appearance, exitCode string) error {
+	// An app that does not run is not ready, also if Podman had no container to check then.
+	if c.isDamaged() || c.err != nil && now.phase == running {
 		return c.whyUnknown()
 	}
 	reason := fmt.Sprintf("it did not run for %s in a row within %s.", readyTime, c.timeout)
 	if c.exists {
 		reason = fmt.Sprintf("its health check did not pass within %s.", c.timeout)
 	}
-	return answerError{fmt.Errorf("%s%s %s", reason, endedByItself(failures, exitCode), whereToLook(c.app))}
+	return answerError{fmt.Errorf("%s%s %s", reason, endedByItself(now.failures, exitCode), whereToLook(c.app))}
 }
 
 // endedByItself says how often an app ended by itself, and the exit code of the last time. It
