@@ -47,8 +47,8 @@ func TestPortIsRemovedAsTheAppHasIt(t *testing.T) { //nolint:tparallel // as bel
 	_, admin, _ := startServerWithMachine(t)
 	created := admin.createdApp("blog/web", "--port", "80")
 	for name, test := range map[string]struct{ port, says string }{ //nolint:paralleltest // the cases share a server
-		"that the app does not have": {"443", "the app does not open its port 443"},
-		"that is no number":          {"8080:80", "a port to remove is written as the app has it, such as 80"},
+		"that the app does not have": {"443", "--remove-port names a port that the app does not have. It is the one of the app, such as 80, and not the one of its machine"},
+		"that is no number":          {"8080:80", "--remove-port names a port that the app does not have. It is the one of the app, such as 80, and not the one of its machine"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			admin := admin.in(t)
@@ -63,6 +63,20 @@ func TestPortIsRemovedAsTheAppHasIt(t *testing.T) { //nolint:tparallel // as bel
 	}
 	if now := admin.appNow(); *now.Revision != *created.Revision {
 		t.Errorf("the revision is %+v, want %+v", now.Revision, created.Revision)
+	}
+}
+
+func TestPortIsRemovedAsItWasGiven(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	admin.createdApp("blog/web", "--port", "080", "--port", "443")
+	admin.changed("change", "blog/web", "--remove-port", "080")
+	var left []int
+	for _, port := range admin.appNow().Ports {
+		left = append(left, port.Container)
+	}
+	if want := []int{443}; !slices.Equal(left, want) {
+		t.Errorf("the app has the ports %v, want %v", left, want)
 	}
 }
 

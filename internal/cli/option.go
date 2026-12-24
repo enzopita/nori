@@ -113,6 +113,8 @@ type removalFlags struct {
 	entrypoint, command               bool
 	tmpfs, files, ulimits, extraHosts []string
 	capabilities                      []string
+	ports, secretFiles                []string
+	volumes, dependencies             []string
 }
 
 func (r *removalFlags) addTo(command *cobra.Command) {
@@ -124,6 +126,10 @@ func (r *removalFlags) addTo(command *cobra.Command) {
 	flags.StringArrayVar(&r.ulimits, "remove-ulimit", nil, "name of a limit that is the one of the machine again, such as nofile (repeat it for each one)")
 	flags.StringArrayVar(&r.capabilities, "remove-capability", nil, "capability that the app does not add or drop anymore, such as NET_ADMIN (repeat it for each one)")
 	flags.StringArrayVar(&r.extraHosts, "remove-extra-host", nil, "name of a host that the app does not reach by it anymore (repeat it for each one)")
+	flags.StringArrayVar(&r.ports, "remove-port", nil, "port of the app that does not open on its machine anymore, such as 80 (repeat it for each one)")
+	flags.StringArrayVar(&r.secretFiles, "remove-secret-file", nil, "path of a file with a secret that the app does not have anymore (repeat it for each one)")
+	flags.StringArrayVar(&r.volumes, "remove-volume", nil, "folder of the app that is not in a volume anymore. The volume stays, with its data (repeat it for each one)")
+	flags.StringArrayVar(&r.dependencies, "remove-dependency", nil, "other app that does not have to be ready before this one anymore (repeat it for each one)")
 }
 
 // apply takes options out of a document. It fails if one of them is not there, because
@@ -144,16 +150,17 @@ func (r *removalFlags) apply(document *app.Document) error {
 			*whole.option = nil
 		}
 	}
-	folders := make([]string, 0, len(r.tmpfs))
-	for _, folder := range r.tmpfs {
-		folders = append(folders, cleanFolder(folder))
-	}
 	return cmp.Or(
 		removeCapabilities(document, r.capabilities),
-		removeFrom(&document.Tmpfs, folders, doesNotHave("remove-tmpfs", "a tmpfs"), folderOf),
+		removeFrom(&document.Tmpfs, each(r.tmpfs, cleanFolder), doesNotHave("remove-tmpfs", "a tmpfs"), folderOf),
 		removeFrom(&document.Files, r.files, doesNotHave("remove-file", "a config file"), pathOf),
 		removeFrom(&document.Ulimits, r.ulimits, doesNotHave("remove-ulimit", "a ulimit"), limitOf),
 		removeFrom(&document.ExtraHosts, r.extraHosts, doesNotHave("remove-extra-host", "an extra host"), hostOf),
+		removeFrom(&document.Ports, each(r.ports, asPort), usageError{errors.New("--remove-port names a port that the app does not have. It is the one of the app, such as 80, and not the one of its machine")}, portOf),
+		removeFrom(&document.SecretFiles, r.secretFiles, doesNotHave("remove-secret-file", "a file with a secret"), pathOfSecret),
+		// The ones that Nori gave the app because of its image are not in its document.
+		removeFrom(&document.Volumes, each(r.volumes, cleanFolder), usageError{errors.New("--remove-volume names a folder where the document of the app has no volume")}, folderOfVolume),
+		removeFrom(&document.Dependencies, r.dependencies, doesNotHave("remove-dependency", "a dependency"), awaitedApp),
 	)
 }
 
@@ -246,14 +253,20 @@ func withAll[T any](option, values []T, nameOf func(T) string) []T {
 	}
 	// Each one stays in its place in the list, because another order is another document.
 	var all []T
-	for _, value := range slices.Concat(option, values) {
+	replaced := make(map[string]bool)
+	for _, value := range option {
 		name := nameOf(value)
-		if replacing, isGiven := given[name]; isGiven {
-			all = append(all, replacing...)
-			given[name] = nil // they are there once
-			continue
+		if len(given[name]) == 0 {
+			all = append(all, value)
+		} else if !replaced[name] {
+			all = append(all, given[name]...)
+			replaced[name] = true
 		}
-		all = append(all, value)
+	}
+	for _, value := range values {
+		if !replaced[nameOf(value)] {
+			all = append(all, value)
+		}
 	}
 	return all
 }
@@ -264,6 +277,21 @@ func pathOf(f app.File) string      { return f.Path }
 func limitOf(u app.Ulimit) string   { return u.Name }
 func hostOf(h app.ExtraHost) string { return h.Name }
 func itself(name string) string     { return name }
+
+// asPort writes the number of a port as portOf does, such as 80 for 080. No app has a port
+// that is no number.
+func asPort(text string) string {
+	port, err := strconv.Atoi(text)
+	if err != nil {
+		return text
+	}
+	return strconv.Itoa(port)
+}
+
+func portOf(p app.Port) string               { return strconv.Itoa(p.Container) }
+func pathOfSecret(f app.SecretFile) string   { return f.Path }
+func folderOfVolume(v app.UsedVolume) string { return v.Folder }
+func awaitedApp(d app.Dependency) string     { return d.App }
 
 // asWritten reads a text that the document has as it is.
 func asWritten(text string) (string, error) { return text, nil }

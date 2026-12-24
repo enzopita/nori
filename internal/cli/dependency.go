@@ -21,40 +21,12 @@ func readDependencies(texts []string) ([]app.Dependency, error) {
 		if name == "" {
 			return nil, usageError{errors.New("a dependency needs the name of an app, as in --depends-on db or --depends-on db=healthy")}
 		}
-		if indexOfDependency(dependencies, name) >= 0 {
+		if slices.ContainsFunc(dependencies, func(d app.Dependency) bool { return d.App == name }) {
 			return nil, usageError{errors.New("--depends-on names the same app twice, and another one can wait only for one thing of it")}
 		}
 		dependencies = append(dependencies, app.Dependency{App: name, Until: app.Condition(until)})
 	}
 	return dependencies, nil
-}
-
-func indexOfDependency(dependencies []app.Dependency, name string) int {
-	return slices.IndexFunc(dependencies, func(d app.Dependency) bool { return d.App == name })
-}
-
-// addDependencies makes an app wait for others. One for which it waits already gets the
-// new condition.
-func addDependencies(document *app.Document, added []app.Dependency) {
-	for _, d := range added {
-		if i := indexOfDependency(document.Dependencies, d.App); i >= 0 {
-			document.Dependencies[i] = d
-			continue
-		}
-		document.Dependencies = append(document.Dependencies, d)
-	}
-}
-
-// removeDependencies makes an app not wait for others anymore.
-func removeDependencies(document *app.Document, names []string) error {
-	for _, name := range names {
-		i := indexOfDependency(document.Dependencies, name)
-		if i < 0 {
-			return doesNotHave("remove-dependency", "a dependency")
-		}
-		document.Dependencies = slices.Delete(document.Dependencies, i, i+1)
-	}
-	return nil
 }
 
 // shownDependencies is how a person reads for which apps another one waits.
