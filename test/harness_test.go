@@ -181,6 +181,8 @@ type computer struct {
 	binary  string   // the nori that it runs, or empty for the one of the tests
 	network *network // the one that it is in, or nil for the one of the tests
 	server  *server  // the one that its person signed in to last, or nil
+	token   string   // the access token of its person there
+	api     *tool    // asks that server without nori, or nil until something does
 	openSSL string   // file with the settings of OpenSSL, or empty for the ones of the tests
 	real    bool     // whether it is the one that runs the tests, as it is
 }
@@ -240,7 +242,7 @@ func (c *computer) programs() []int {
 func (c *computer) in(t *testing.T) *computer {
 	t.Helper()
 	other := *c
-	other.t = t
+	other.t, other.api = t, nil
 	return &other
 }
 
@@ -428,7 +430,7 @@ func (c *computer) signIn(s *server) {
 func (c *computer) signInWith(token string, s *server) {
 	c.t.Helper()
 	c.signInAt(s.address, token)
-	c.server = s
+	c.server, c.token, c.api = s, token, nil
 }
 
 // signInAt signs in to the server at an address, which can be another than the

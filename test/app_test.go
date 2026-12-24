@@ -146,10 +146,24 @@ func (c *computer) startsApp(args ...string) appOperation {
 	return readJSON[appOperation](c, append([]string{"app", "create", "blog/web", "--image", "nginx:1.29", "--no-wait"}, args...)...)
 }
 
-// operation returns an operation as it is now.
+// operation returns an operation as it is now. Tests ask for it again and again until it is
+// as they expect, so it comes from the API, without starting nori each time.
 func (c *computer) operation(id string) appOperation {
 	c.t.Helper()
-	return readJSON[appOperation](c, "operation", "show", id)
+	if c.server == nil || c.network != nil { // where the test itself reaches no server
+		return readJSON[appOperation](c, "operation", "show", id)
+	}
+	if c.api == nil {
+		c.api = newTool(c.t, c.server)
+	}
+	response := c.api.call(http.MethodGet, "/api/v1/operations/"+id, "Bearer "+c.token)
+	answer := readAll(c.t, response)
+	if response.StatusCode != http.StatusOK {
+		c.t.Fatalf("the server answered %s about the operation %s: %s", response.Status, id, answer)
+	}
+	var o appOperation
+	decode(c.t, answer, &o)
+	return o
 }
 
 // holdsDownloads makes every download wait until the test calls release. One that
