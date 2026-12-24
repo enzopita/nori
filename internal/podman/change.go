@@ -173,6 +173,9 @@ func (o *operation) applyChange(ctx context.Context, made Made) error {
 		if err := writeUnit(ctx, o.order.App.ID, startingWithMachine(made.Next)); err != nil {
 			return err
 		}
+		if err := o.notes.Keep(func(m *Made) { m.Installed = true }); err != nil {
+			return err
+		}
 		if err := stopUnit(ctx, o.order.App.ID); err != nil {
 			return err
 		}

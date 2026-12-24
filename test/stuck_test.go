@@ -1,6 +1,9 @@
 package test
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +17,21 @@ func (c *computer) waitForReason(operation, reason string) {
 	if o := c.operation(operation); o.Result != "running" {
 		c.t.Errorf("the operation has %s (%s), want running", o.Result, o.Reason)
 	}
+}
+
+// keepsRecordAsItIs makes the machine refuse to write down how far an operation is until the
+// test calls undo.
+func (c *computer) keepsRecordAsItIs(operation string) (undo func()) {
+	c.t.Helper()
+	allow := func(mode os.FileMode) {
+		c.t.Helper()
+		if err := os.Chmod(filepath.Dir(c.recordFile(operation)), mode); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	allow(0o500)
+	c.t.Cleanup(func() { allow(0o700) })
+	return func() { allow(0o700) }
 }
 
 // The app is stopped, and nothing but the operation starts it again.
@@ -185,6 +203,61 @@ func TestAppThatDoesNotStopIsNotInTheWayOfOthers(t *testing.T) {
 	}
 }
 
+// Whoever waits for the app, the secret or the project has them again, whatever the machine
+// cannot do.
+func TestInterruptedOperationEndsIfTheMachineNeverAnswers(t *testing.T) {
+	t.Parallel()
+	const stops = "before the agent knew that the app stopped"
+	starts := func(args ...string) func(i *interruption) (operation, whole string) {
+		return func(i *interruption) (operation, whole string) {
+			operation = readJSON[appOperation](i.admin, append([]string{"app"}, append(args, "--no-wait")...)...).ID
+			return operation, operation
+		}
+	}
+	for name, test := range map[string]struct {
+		starts func(i *interruption) (operation, whole string)
+	}{
+		"an apply":  {starts("apply", "blog/web")},
+		"a restart": {starts("restart", "blog/web")},
+		"a replaced secret": {func(i *interruption) (operation, whole string) {
+			started := i.admin.startsReplacement()
+			return started.partOf("web"), started.ID
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.hasEditableApp()
+			var whole string
+			operation := stopsWhile[stops](i, created.ID, func() (operation string) {
+				operation, whole = test.starts(i)
+				return operation
+			})
+			repair := i.web.makesSystemd("starts-fail")
+
+			i.web.startAgent("agent")
+			i.admin.waitForReason(operation, "the container does not start")
+			o := i.admin.ended(whole)
+			if o.Result != "failed" {
+				t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+			}
+			if want := "the container does not start"; !strings.Contains(o.Reason, want) {
+				t.Errorf("the reason is %q, want the last one, %q", o.Reason, want)
+			}
+
+			repair()
+			i.admin.changed("apply", "blog/web")
+			now := i.admin.appNow()
+			if now.State != "healthy" {
+				t.Errorf("once it is applied again, the app is %s, want healthy", now.State)
+			}
+			if len(now.Drift) != 0 {
+				t.Errorf("once it is applied again, the app has the drift %+v, want none", now.Drift)
+			}
+		})
+	}
+}
+
 // Each time that it tries again, it writes down once more that it is too late to cancel, which
 // is not a step that goes on.
 func TestInterruptedChangeOfAStoppedAppEndsIfSystemdNeverReadsIt(t *testing.T) {
@@ -204,6 +277,33 @@ func TestInterruptedChangeOfAStoppedAppEndsIfSystemdNeverReadsIt(t *testing.T) {
 	i.admin.waitForReason(operation, "Failed to reload daemon")
 	if o := i.admin.ended(operation); o.Result != "failed" {
 		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+}
+
+// The change had its time, and going back is a step that goes on.
+func TestChangeThatStaysStuckHasTheTimeAgainToGoBack(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.hasEditableApp()
+	before := i.web.unitOfApp(created.ID)
+	operation := stopsWhile["before the agent knew that the app stopped"](i, created.ID, func() string {
+		return readJSON[appOperation](i.admin, "app", "change", "blog/web", "-e", "B=1", "--no-wait").ID
+	})
+	repair := i.web.makesSystemd("starts-fail")
+
+	i.web.startAgent("agent")
+	i.admin.waitForReason(operation, "the container does not start")
+	waitAtMost(t, stuckLimit+patience, "the change goes back", func() bool { return slices.Contains(i.admin.operation(operation).steps(), "going-back") })
+	i.admin.waitForReason(operation, "the container does not start")
+	repair()
+	if o := i.admin.ended(operation); o.Result != "undone" {
+		t.Errorf("the operation has %s (%s), want undone", o.Result, o.Reason)
+	}
+	if now := i.admin.appNow(); now.State != "healthy" {
+		t.Errorf("the app is %s, want healthy", now.State)
+	}
+	if now := i.web.unitOfApp(created.ID); now != before {
+		t.Errorf("the unit of the app is\n%s\nwant the one from before:\n%s", now, before)
 	}
 }
 
@@ -231,5 +331,62 @@ func TestOperationThatWentOnHasItsTimeAgain(t *testing.T) {
 	repair()
 	if o := i.admin.ended(operation); o.Result != "succeeded" {
 		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+}
+
+// Nothing interrupts the operation, and the machine fails right after systemd stopped the app.
+func TestOperationThatStoppedTheAppStartsItOnceTheMachineAnswers(t *testing.T) {
+	t.Parallel()
+	starts := func(args ...string) func(i *interruption) string {
+		return func(i *interruption) string {
+			return readJSON[appOperation](i.admin, append([]string{"app"}, append(args, "--no-wait")...)...).ID
+		}
+	}
+	applies, restarts := starts("apply", "blog/web"), starts("restart", "blog/web")
+	replaces := func(i *interruption) string { return i.admin.startsReplacement().partOf("web") }
+	makesSystemd := func(behavior string) func(web *computer, operation string) (repair func()) {
+		return func(web *computer, _ string) func() { return web.makesSystemd(behavior) }
+	}
+	const unstarted, unasked, unwritten = "the container does not start", "Failed to get properties", "permission denied"
+	for name, test := range map[string]struct {
+		starts         func(i *interruption) (operation string)
+		breaks         func(web *computer, operation string) (repair func())
+		reason, result string
+	}{
+		"an apply, and systemd starts nothing":                   {applies, makesSystemd("starts-fail"), unstarted, "succeeded"},
+		"an apply, and systemd does not say how the app is":      {applies, makesSystemd("checks-fail"), unasked, "succeeded"},
+		"an apply, and nobody can write down how far it is":      {applies, (*computer).keepsRecordAsItIs, unwritten, "succeeded"},
+		"a replaced secret, and systemd starts nothing":          {replaces, makesSystemd("starts-fail"), unstarted, "succeeded"},
+		"a replaced secret, and nobody can write how far it is":  {replaces, (*computer).keepsRecordAsItIs, unwritten, "succeeded"},
+		"a restart, and systemd starts nothing":                  {restarts, makesSystemd("starts-fail"), unstarted, "succeeded"},
+		"a restart, and systemd does not say how the app is":     {restarts, makesSystemd("checks-fail"), unasked, "succeeded"},
+		"a restart, and nobody can write down how far it is":     {restarts, (*computer).keepsRecordAsItIs, unwritten, "succeeded"},
+		"a change, which goes back, and systemd starts nothing":  {starts("change", "blog/web", "-e", "B=1"), makesSystemd("starts-fail"), unstarted, "undone"},
+		"a change that stays anyway, and systemd starts nothing": {starts("change", "blog/web", "-e", "B=1", "--stay-after-failure"), makesSystemd("starts-fail"), unstarted, "succeeded"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.hasEditableApp()
+			release := i.web.makesSystemd("stops-held")
+			operation := test.starts(i)
+			waitUntil(t, "systemd stops the app", func() bool { return i.web.systemd().makesWait("stops-held") })
+			repair := test.breaks(i.web, operation)
+			release()
+
+			i.admin.waitForReason(operation, test.reason)
+			repair()
+			i.web.waitForRecord(operation, `"closed":true`)
+			if o := i.admin.operation(operation); o.Result != test.result {
+				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
+			}
+			now := i.admin.appNow()
+			if now.State != "healthy" {
+				t.Errorf("the app is %s, want healthy", now.State)
+			}
+			if len(now.Drift) != 0 {
+				t.Errorf("the app has the drift %+v, want none", now.Drift)
+			}
+		})
 	}
 }

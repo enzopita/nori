@@ -266,8 +266,8 @@ func (o *operation) outcomeOf(ctx context.Context, applied bool, err error) (app
 // interruptionBy returns why a failure does not say yet how the operation ends, or nil if it
 // does. Then the operation leaves everything as it is.
 //
-// An operation that goes on after an interruption can have stopped the app, which nothing else
-// starts again. So only an answerError ends it, until it was stuck for stuckLimit.
+// An operation that goes on after an interruption, or that stopped its app, can be all that
+// starts the app again. So only an answerError ends it, until it was stuck for stuckLimit.
 func (o *operation) interruptionBy(ctx context.Context, failure error) error {
 	if interrupted(ctx) {
 		return ErrInterrupted
@@ -275,7 +275,14 @@ func (o *operation) interruptionBy(ctx context.Context, failure error) error {
 	if stuck, isStuck := errors.AsType[stuckError](failure); isStuck {
 		return stuck
 	}
-	if _, isAnswer := errors.AsType[answerError](failure); isAnswer || !o.goesOn {
+	if _, isAnswer := errors.AsType[answerError](failure); isAnswer {
+		return nil
+	}
+	made, err := o.notes.Made()
+	if err != nil {
+		return err
+	}
+	if !o.goesOn && !made.canHaveStopped(o.order) {
 		return nil
 	}
 	limit, err := time.ParseDuration(stuckLimit)
@@ -859,8 +866,16 @@ func (o *operation) startOnce(ctx context.Context, of func(*Made) firstAttempt) 
 			return time.Time{}, context.Cause(ctx) // systemd goes on with the attempt
 		}
 		// Only the first attempt failed, or systemd did not say in time how it ended. So what
-		// systemd says of the app decides.
+		// systemd says of the app decides. If nothing keeps it from starting the app, and it does
+		// not, it never got the order.
 		slog.Warn("an app did not start at once", "app", o.order.App.ID, "error", err)
+		now, err := look(ctx, o.order.App.ID)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if now.phase == ended && now.isLoaded && !now.failed {
+			return time.Time{}, doesNotStart(o.order.App.ID)
+		}
 	}
 	return o.triedAt(of)
 }

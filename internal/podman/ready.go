@@ -40,7 +40,7 @@ func (o *operation) waitUntilReady(ctx context.Context, timeout string, since ti
 			return err
 		}
 		if now.phase == ended {
-			return answerError{fmt.Errorf("the container does not start. %s", whereToLook(appID))}
+			return answerError{doesNotStart(appID)}
 		}
 		if time.Now().Before(check.deadline) { // otherwise, this looks only once, which can fail each time
 			o.notes.GoesOn()
@@ -66,6 +66,10 @@ func (o *operation) waitUntilReady(ctx context.Context, timeout string, since ti
 			return err
 		}
 	}
+}
+
+func doesNotStart(appID string) error {
+	return fmt.Errorf("the container does not start. %s", whereToLook(appID))
 }
 
 // appCheck is the health check of an app that has to become ready.

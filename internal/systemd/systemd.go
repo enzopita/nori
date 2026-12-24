@@ -24,9 +24,9 @@ func RuntimeFolder() string {
 // does, and returns what it answers.
 //
 // A question, such as show, needs no time limit. If systemd does not answer, systemctl gives
-// up by itself after 25 seconds, or after 45 if it hears nothing since the connection began,
-// as measured with version 262. A shorter limit could leave an app stopped because systemd
-// was busy for a moment.
+// up by itself, as measured: after 25 seconds with version 262 or, if it hears nothing since
+// the connection began, after 45, and after 90 with versions 257 and 259. A shorter limit
+// could leave an app stopped because systemd was busy for a moment.
 func Control(ctx context.Context, args ...string) (string, error) {
 	command := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...) //nolint:gosec // G204: the packages that call this choose the arguments
 	command.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+RuntimeFolder())

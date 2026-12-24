@@ -74,8 +74,8 @@ type Made struct {
 	// operation changed anything. From then on, it goes on without another check, and without
 	// waiting for other apps.
 	CanStart bool `json:"can_start,omitempty"`
-	// Installed says that systemd read the unit with which the operation gives an app its
-	// revision again. The operation stops the container from before only after that.
+	// Installed says that systemd read the unit that the operation gives to an app, which is
+	// not a job. The operation stops the container from before only after that.
 	Installed bool `json:"installed,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
@@ -121,6 +121,15 @@ func (m Made) isPrepared() bool { return m.Image != "" }
 // isUnderway reports whether the operation did all that comes before it changes something that
 // the app has or runs.
 func (m Made) isUnderway() bool { return m.isPrepared() || m.CanStart }
+
+// canHaveStopped reports whether the operation of an order can have stopped an app, and does
+// not give it back what it had if it fails now.
+func (m Made) canHaveStopped(order app.Order) bool {
+	if order.Action == app.Restart { // which gives the app no unit
+		return m.CanStart
+	}
+	return m.Installed && (m.Failure != "" || !m.canGoBack(order))
+}
 
 // gaveContainer reports whether the app got another container from the operation, which
 // ended, either the one that it applied or, going back, another one like the one from before.

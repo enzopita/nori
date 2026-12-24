@@ -430,6 +430,9 @@ func (s systemd) runForApp(command, unit string) error {
 	}
 	switch command {
 	case "start":
+		if _, err := os.Stat(s.state("starts-fail")); err == nil {
+			return fmt.Errorf("Failed to start %s.service: Connection timed out", unit)
+		}
 		return s.startApp(unit)
 	case "stop":
 		if err := s.waitWhile("stops-held"); err != nil {
@@ -503,6 +506,10 @@ func (s systemd) propertiesOf(unit string, state appState, properties []string) 
 	if err != nil {
 		return "", err
 	}
+	loaded := "loaded"
+	if _, err := s.loadedUnit(unit); err != nil {
+		loaded = "not-found"
+	}
 	restart := "always"
 	if s.isJob(unit) {
 		restart = "no"
@@ -510,8 +517,8 @@ func (s systemd) propertiesOf(unit string, state appState, properties []string) 
 	var text strings.Builder
 	for _, property := range properties {
 		value, known := map[string]string{
-			"Restart": restart,
-			"Id":      unit + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": state.Job,
+			"Restart": restart, "LoadState": loaded,
+			"Id": unit + ".service", "ActiveState": state.Active, "SubState": state.Sub, "Job": state.Job,
 			"NRestarts": strconv.Itoa(state.Restarts), "ExecMainStatus": strconv.Itoa(state.ExitCode),
 			"ActiveEnterTimestampMonotonic": strconv.FormatInt(state.Since, 10),
 			"FragmentPath":                  fragment, "DropInPaths": strings.Join(append(additions, found...), " "),

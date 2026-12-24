@@ -24,6 +24,7 @@ type appearance struct {
 	ran      time.Duration // for how long it is running in a row
 	exitCode string        // of the last time that it ended, unless it started again
 	failed   bool          // whether systemd remembers that it ended with an error, and does not start it again
+	isLoaded bool          // whether systemd has its service, which Quadlet makes from its unit
 	changes  []string      // files that change its service, besides its unit
 }
 
@@ -72,7 +73,7 @@ func (a appearance) statusBecause(reason app.StateReason) app.Status {
 }
 
 // propertiesOfApps are the ones that appearanceOf reads.
-const propertiesOfApps = "--property=Id,ActiveState,SubState,Job,NRestarts,ActiveEnterTimestampMonotonic,ExecMainStatus,Restart,FragmentPath,DropInPaths"
+const propertiesOfApps = "--property=Id,LoadState,ActiveState,SubState,Job,NRestarts,ActiveEnterTimestampMonotonic,ExecMainStatus,Restart,FragmentPath,DropInPaths"
 
 func look(ctx context.Context, appID string) (appearance, error) {
 	output, err := systemd.Control(ctx, "show", propertiesOfApps, service(appID))
@@ -113,7 +114,10 @@ func appearanceOf(properties map[string]string) (appearance, error) {
 	if err != nil {
 		return appearance{}, fmt.Errorf("systemd does not say how many times it started an app again: %w", err)
 	}
-	seen := appearance{failures: restarts, exitCode: properties["ExecMainStatus"], changes: changesOf(properties)}
+	seen := appearance{
+		failures: restarts, exitCode: properties["ExecMainStatus"],
+		isLoaded: properties["LoadState"] == "loaded", changes: changesOf(properties),
+	}
 	switch properties["ActiveState"] {
 	case "active", "reloading", "refreshing":
 		if properties["SubState"] == "exited" {
