@@ -1,11 +1,8 @@
 package test
 
 import (
-	"fmt"
-	"net/http"
 	"runtime"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -175,21 +172,5 @@ func TestNewestImageThatIsNotDownloadedChangesNothing(t *testing.T) {
 	}
 	if *now.Revision != *before.Revision {
 		t.Errorf("the app has the revision %+v, want %+v", *now.Revision, *before.Revision)
-	}
-}
-
-func TestUpdatingAnImageFromAnOldRevisionIsRefused(t *testing.T) {
-	t.Parallel()
-	s, admin, _ := startServerWithMachine(t)
-	read := admin.createdApp("blog/web")
-	admin.changed("change", "blog/web", "--variable", "A=1")
-
-	response := newTool(t, s).send(http.MethodPost, "/api/v1/projects/blog/apps/web/update-image", "Bearer "+s.token(),
-		strings.NewReader(fmt.Sprintf(`{"id":%q,"revision":1}`, read.ID)))
-	if response.StatusCode != http.StatusConflict {
-		t.Errorf("the server answered %s, want 409", response.Status)
-	}
-	if got, want := parseFailure(t, readAll(t, response)).Code, "revision-changed"; got != want {
-		t.Errorf("the code is %q, want %q", got, want)
 	}
 }

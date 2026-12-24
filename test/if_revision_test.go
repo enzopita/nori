@@ -132,6 +132,11 @@ func (r *relay) connect(client net.Conn, address string, between func()) {
 func TestAppStaysAsItIsIfItIsNotTheOneThatSomeoneRead(t *testing.T) {
 	t.Parallel()
 	change := func(admin *computer) { admin.changed("change", "blog/web", "-e", "A=2") }
+	replace := func(admin *computer) {
+		admin.changed("remove", "blog/web")
+		admin.createdApp("blog/web")
+		change(admin)
+	}
 	for name, test := range map[string]struct {
 		meanwhile func(admin *computer)
 		afterRead bool // of the command itself
@@ -147,12 +152,10 @@ func TestAppStaysAsItIsIfItIsNotTheOneThatSomeoneRead(t *testing.T) {
 			error: "the app is at the revision 3 now, and not at 2 anymore, so nothing changed",
 		},
 		"because another app has the name and the same revision": {
-			meanwhile: func(admin *computer) {
-				admin.changed("remove", "blog/web")
-				admin.createdApp("blog/web")
-				change(admin)
-			},
-			revision: 2, error: "another app has this name now, and nothing changed",
+			meanwhile: replace, revision: 2, error: "another app has this name now, and nothing changed",
+		},
+		"because another app gets the name while the command runs": {
+			meanwhile: replace, afterRead: true, revision: 2, error: "another app has this name now, and nothing changed",
 		},
 	} {
 		for command, args := range actsOnRevision {
@@ -200,9 +203,11 @@ func TestAppStaysAsItIsIfItIsNotTheOneThatSomeoneRead(t *testing.T) {
 					t.Errorf("the audit log has %d more changes", made)
 				}
 				// Only the server records what it refuses, so this says which of the two checks it was.
-				if denied := len(admin.auditLog()) - refusals; (denied > 0) != test.afterRead {
-					t.Errorf("the server refused %d commands", denied)
+				var denied []entry
+				if test.afterRead {
+					denied = []entry{{User: "admin", AccessTokenName: "first", Action: command + "-app", Target: "blog/web", Result: "denied"}}
 				}
+				checkEntries(t, admin.auditLog()[refusals:], denied)
 			})
 		}
 	}
