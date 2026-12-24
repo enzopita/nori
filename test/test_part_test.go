@@ -31,8 +31,12 @@ func newGoWithTests(t *testing.T, names ...string) *goWithTests {
 cd "$(dirname "$0")" || exit
 case "$*" in
 "test -list "*" ./...") cat listed; exit "$(cat code)" ;;
-"test -list "*" ./test") grep '^TestPodman' listed; exit "$(cat code)" ;;
+"test -list ^TestPodman ./test") grep '^TestPodman' listed; exit "$(cat code)" ;;
+"test -list "*" ./test") cat listed; exit "$(cat code)" ;;
+"list ./...") printf 'nori/%s\n' cmd/nori internal/app test test/machines/addresses ;;
+"test -race "*) echo "$*" >>others ;;
 "test -count=1 -timeout 20m -run "*" -parallel 8 ./...") echo "$6" >ran ;;
+"test -count=1 -timeout 20m -run "*" -skip TestAlone ./test") echo "$6" >ran ;;
 "test -count=1 -timeout 20m -run "*" -v -parallel 8 -skip TestPodmanAlone ./test") echo "$6" >ran ;;
 *) echo "the stand-in for go does not know: $*" >&2; exit 64 ;;
 esac
@@ -127,6 +131,26 @@ func TestEachPodmanTestIsInOnePart(t *testing.T) {
 		if parts[name] != 0 {
 			t.Errorf("%s, which does not use the real Podman, is in %d parts, want none", name, parts[name])
 		}
+	}
+}
+
+func TestPartsLookForDataRacesInEveryPackage(t *testing.T) {
+	t.Parallel()
+	names := []string{"TestApp", "TestAppStops", "TestStops"}
+	g := newGoWithTests(t, names...)
+	g.env = []string{"NORI_TEST_RACE=1"}
+	parts := g.partsWith(names, "-skip", "TestAlone")
+	for _, name := range names {
+		if parts[name] != 1 {
+			t.Errorf("%s is in %d parts, want 1", name, parts[name])
+		}
+	}
+	others, err := os.ReadFile(filepath.Join(g.dir, "others"))
+	if err != nil {
+		t.Fatalf("no part has the other packages: %v", err)
+	}
+	if want := "test -race -count=1 -skip TestAlone nori/cmd/nori nori/internal/app nori/test/machines/addresses\n"; string(others) != want {
+		t.Errorf("for the other packages, the parts ran go with\n%swant\n%s", others, want)
 	}
 }
 
