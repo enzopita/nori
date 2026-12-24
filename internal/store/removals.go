@@ -64,7 +64,9 @@ func contentsOf(ctx context.Context, db querier, project Project) (Contents, err
 // can also have a volume that the server never heard of, if nobody knows how an operation
 // of the project ended there. It has nothing anymore once it removed the project.
 func machinesOf(ctx context.Context, db querier, project string) ([]Machine, error) {
-	rows, err := db.QueryContext(ctx, `SELECT name, architecture, fingerprint FROM machines
+	return collect(ctx, db, func(machine *Machine, scan scanFunc) error {
+		return scan(&machine.Name, &machine.Architecture, (*scannedFingerprint)(&machine.Fingerprint))
+	}, `SELECT name, architecture, fingerprint FROM machines
 		WHERE id IN (SELECT machine_id FROM apps WHERE project_id = ?1 AND removed_at IS NULL
 				UNION SELECT machine_id FROM volumes WHERE project_id = ?1 AND removed_at IS NULL)
 			OR removed_at IS NULL
@@ -73,42 +75,10 @@ func machinesOf(ctx context.Context, db querier, project string) ([]Machine, err
 				AND id NOT IN (SELECT machine_id FROM operations WHERE project_id = ?1 AND machine_id IS NOT NULL AND result = ?3
 					AND action = `+removeProject+`)
 		ORDER BY name`, project, app.Abandoned, app.Succeeded)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var found []Machine
-	for rows.Next() {
-		var machine Machine
-		if err := rows.Scan(&machine.Name, &machine.Architecture, (*scannedFingerprint)(&machine.Fingerprint)); err != nil {
-			return nil, err
-		}
-		found = append(found, machine)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return found, nil
 }
 
 func registriesOf(ctx context.Context, db querier, project string) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT registry FROM registry_credentials WHERE project_id = ? ORDER BY registry`, project)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var found []string
-	for rows.Next() {
-		var registry string
-		if err := rows.Scan(&registry); err != nil {
-			return nil, err
-		}
-		found = append(found, registry)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return found, nil
+	return collect(ctx, db, onlyColumn[string], `SELECT registry FROM registry_credentials WHERE project_id = ? ORDER BY registry`, project)
 }
 
 // UnfinishedOperation returns the ID of an operation of the project that did not end, or

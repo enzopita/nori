@@ -120,43 +120,34 @@ func (f *scannedFingerprint) Scan(value any) error {
 	return nil
 }
 
-func scanMachine(scan func(...any) error) (Machine, error) {
-	var machine Machine
+func scanMachine(machine *Machine, scan scanFunc) error {
 	var lastSeen int64
 	var refusalID, refusedReason, refusedWithout sql.NullString
 	var refusedNumber sql.NullInt64
 	if err := scan(&machine.Name, &machine.Architecture, &machine.PodmanVersion,
 		(*scannedFingerprint)(&machine.Fingerprint), &lastSeen, &machine.Removed,
 		&refusalID, &refusedReason, &refusedNumber, &refusedWithout); err != nil {
-		return Machine{}, err
+		return err
 	}
 	if refusalID.Valid {
 		machine.Refusal = &Refusal{ID: refusalID.String, Reason: refusedReason.String, Number: refusedNumber.Int64}
 		if err := json.Unmarshal([]byte(refusedWithout.String), &machine.Refusal.Without); err != nil {
-			return Machine{}, fmt.Errorf("the refusal of the machine %s is damaged: %w", machine.Name, err)
+			return fmt.Errorf("the refusal of the machine %s is damaged: %w", machine.Name, err)
 		}
 	}
 	machine.LastSeen = time.Unix(lastSeen, 0).UTC()
-	return machine, nil
+	return nil
 }
 
 // FindMachine returns the machine whose certificate has a fingerprint, even if
 // it was removed, or ErrNotFound.
 func (s *Store) FindMachine(ctx context.Context, fingerprint [sha256.Size]byte) (Machine, error) {
-	machine, err := scanMachine(s.db.QueryRowContext(ctx, `SELECT `+machineColumns+` FROM machines WHERE fingerprint = ?`, fingerprint[:]).Scan)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Machine{}, ErrNotFound
-	}
-	return machine, err
+	return first(collect(ctx, s.db, scanMachine, `SELECT `+machineColumns+` FROM machines WHERE fingerprint = ?`, fingerprint[:]))
 }
 
 // findMachine returns the machine with a name, or ErrNotFound.
 func findMachine(ctx context.Context, db querier, name string) (Machine, error) {
-	machine, err := scanMachine(db.QueryRowContext(ctx, `SELECT `+machineColumns+` FROM machines WHERE name = ? AND removed_at IS NULL`, name).Scan)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Machine{}, ErrNotFound
-	}
-	return machine, err
+	return first(collect(ctx, db, scanMachine, `SELECT `+machineColumns+` FROM machines WHERE name = ? AND removed_at IS NULL`, name))
 }
 
 // RemoveMachine removes the machine whose certificate has a fingerprint. Another one can
@@ -294,21 +285,5 @@ func (c *InstallationChange) AcceptAgent(ctx context.Context, name, refusalID st
 
 // Machines returns every machine that was not removed, by name.
 func (s *Store) Machines(ctx context.Context) ([]Machine, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+machineColumns+` FROM machines WHERE removed_at IS NULL ORDER BY name`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var machines []Machine
-	for rows.Next() {
-		machine, err := scanMachine(rows.Scan)
-		if err != nil {
-			return nil, err
-		}
-		machines = append(machines, machine)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return machines, nil
+	return collect(ctx, s.db, scanMachine, `SELECT `+machineColumns+` FROM machines WHERE removed_at IS NULL ORDER BY name`)
 }

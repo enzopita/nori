@@ -16,7 +16,9 @@ type Dependent struct {
 // that is being changed counts with both documents, the one that it has and the one that
 // the operation gives it, because nobody knows yet which one will stay.
 func (c *ProjectChange) Dependents(ctx context.Context) ([]Dependent, error) {
-	rows, err := c.tx.QueryContext(ctx, `SELECT DISTINCT apps.name, needed.value ->> 'app', needed.value ->> 'until'
+	return collect(ctx, c.tx, func(d *Dependent, scan scanFunc) error {
+		return scan(&d.App, &d.On.App, &d.On.Until)
+	}, `SELECT DISTINCT apps.name, needed.value ->> 'app', needed.value ->> 'until'
 		FROM apps
 		JOIN (
 			SELECT apps.id AS app_id, revisions.document_id FROM apps JOIN revisions ON revisions.app_id = apps.id AND revisions.number = apps.revision
@@ -27,22 +29,6 @@ func (c *ProjectChange) Dependents(ctx context.Context) ([]Dependent, error) {
 		JOIN json_each(documents.outline, '$.dependencies') AS needed
 		WHERE apps.project_id = ? AND apps.removed_at IS NULL
 		ORDER BY 1, 2, 3`, c.Project.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var found []Dependent
-	for rows.Next() {
-		var d Dependent
-		if err := rows.Scan(&d.App, &d.On.App, &d.On.Until); err != nil {
-			return nil, err
-		}
-		found = append(found, d)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return found, nil
 }
 
 // UnfinishedOperation returns the operation of the app with an ID that did not end, with its

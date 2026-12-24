@@ -108,30 +108,18 @@ func createAccessToken(ctx context.Context, tx *sql.Tx, token AccessToken, hash 
 
 // AccessTokens returns every access token that is not revoked, by name.
 func (s *Store) AccessTokens(ctx context.Context) ([]AccessToken, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT access_tokens.id, access_tokens.name, users.name, access_tokens.permission, `+scopeColumns+`
+	return collect(ctx, s.db, func(token *AccessToken, scan scanFunc) error {
+		var scope scannedScope
+		if err := scan(&token.ID, &token.Name, &token.User, &token.Permission, &scope.kind, &scope.projects); err != nil {
+			return err
+		}
+		var err error
+		token.Scope, err = scope.scope()
+		return err
+	}, `SELECT access_tokens.id, access_tokens.name, users.name, access_tokens.permission, `+scopeColumns+`
 		FROM access_tokens JOIN users ON users.id = access_tokens.user_id
 		WHERE access_tokens.revoked_at IS NULL
 		ORDER BY access_tokens.name`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var tokens []AccessToken
-	for rows.Next() {
-		var token AccessToken
-		var scope scannedScope
-		if err := rows.Scan(&token.ID, &token.Name, &token.User, &token.Permission, &scope.kind, &scope.projects); err != nil {
-			return nil, err
-		}
-		if token.Scope, err = scope.scope(); err != nil {
-			return nil, err
-		}
-		tokens = append(tokens, token)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return tokens, nil
 }
 
 // ErrLastAdmin means that an access token is the last one with admin permission

@@ -101,8 +101,8 @@ const (
 			(SELECT operation_id FROM job_runs WHERE app_id = apps.id ORDER BY id DESC LIMIT 1)`
 )
 
-func scanApp(scan func(...any) error, more ...any) (App, error) {
-	var a App
+// scanApp fills an app from a row that has appColumns, and maybe more columns after them.
+func scanApp(a *App, scan scanFunc, more ...any) error {
 	var outline, ports, volumes, outdated string
 	var number, triedAt, createdAt sql.NullInt64
 	var image, operation, run, runResult sql.NullString
@@ -114,19 +114,19 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 		&a.Machine.Architecture, &a.ShouldRun, &a.document, &outline, &ports, &volumes, &number, &image, &triedAt, &ready, &lacksCheck, &operation, &createdAt,
 		&a.sealedUnit, &a.starts, &a.Changing, &a.LastOperation, &run, &runResult, &runEndedAt, &runBegan, &a.Removing, &outdated,
 	}, more...)...); err != nil {
-		return App{}, err
+		return err
 	}
 	if err := errors.Join(json.Unmarshal([]byte(outline), &a.Document), json.Unmarshal([]byte(volumes), &a.Volumes)); err != nil {
-		return App{}, fmt.Errorf("the document of the app %s is damaged: %w", a.ID, err)
+		return fmt.Errorf("the document of the app %s is damaged: %w", a.ID, err)
 	}
 	if err := json.Unmarshal([]byte(outdated), &a.Outdated); err != nil {
-		return App{}, fmt.Errorf("the secrets of the app %s are damaged: %w", a.ID, err)
+		return fmt.Errorf("the secrets of the app %s are damaged: %w", a.ID, err)
 	}
 	if a.Changing.AlwaysGivesAgain() {
 		a.Outdated = nil
 	}
 	if err := json.Unmarshal([]byte(ports), &a.ChosenPorts); err != nil {
-		return App{}, fmt.Errorf("the ports of the app %s are damaged: %w", a.ID, err)
+		return fmt.Errorf("the ports of the app %s are damaged: %w", a.ID, err)
 	}
 	if number.Valid {
 		a.Revision = &Revision{
@@ -140,7 +140,7 @@ func scanApp(scan func(...any) error, more ...any) (App, error) {
 			a.LastRun.EndedAt = time.Unix(runEndedAt.Int64, 0).UTC()
 		}
 	}
-	return a, nil
+	return nil
 }
 
 // UnitOf returns how the last operation that got to it left the unit of an app. It returns
@@ -228,23 +228,11 @@ func (v View) OperationsOfRevision(ctx context.Context, appID string, number int
 	if err != nil {
 		return nil, err
 	}
-	rows, err := v.db.QueryContext(ctx, `SELECT operation_id FROM job_runs WHERE app_id = ? AND revision = ? ORDER BY id DESC LIMIT ?`, appID, number, limit)
+	runs, err := collect(ctx, v.db, onlyColumn[string], `SELECT operation_id FROM job_runs WHERE app_id = ? AND revision = ? ORDER BY id DESC LIMIT ?`, appID, number, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	found := []string{maker}
-	for rows.Next() {
-		var operation string
-		if err := rows.Scan(&operation); err != nil {
-			return nil, err
-		}
-		found = append(found, operation)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return found, nil
+	return append([]string{maker}, runs...), nil
 }
 
 // apps returns the ones of a condition, by project and by name, with their whole
@@ -265,23 +253,7 @@ func apps(ctx context.Context, db querier, condition string, args ...any) ([]App
 }
 
 func appsInOutline(ctx context.Context, db querier, condition string, args ...any) ([]App, error) {
-	rows, err := db.QueryContext(ctx, `SELECT `+appColumns+` FROM `+appTables+` WHERE `+condition+` ORDER BY projects.name, apps.name`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var found []App
-	for rows.Next() {
-		a, err := scanApp(rows.Scan)
-		if err != nil {
-			return nil, err
-		}
-		found = append(found, a)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return found, nil
+	return collect(ctx, db, func(a *App, scan scanFunc) error { return scanApp(a, scan) }, `SELECT `+appColumns+` FROM `+appTables+` WHERE `+condition+` ORDER BY projects.name, apps.name`, args...)
 }
 
 // CreateApp reserves a name of the project for a new app on the machine whose
