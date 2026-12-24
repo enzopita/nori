@@ -156,7 +156,7 @@ func (r *removalFlags) apply(document *app.Document) error {
 		removeFrom(&document.Files, r.files, doesNotHave("remove-file", "a config file"), pathOf),
 		removeFrom(&document.Ulimits, r.ulimits, doesNotHave("remove-ulimit", "a ulimit"), limitOf),
 		removeFrom(&document.ExtraHosts, r.extraHosts, doesNotHave("remove-extra-host", "an extra host"), hostOf),
-		removeFrom(&document.Ports, r.ports, usageError{errors.New("--remove-port names a port that the app does not have. It is the one of the app, such as 80, and not the one of its machine")}, portOf),
+		removeFrom(&document.Ports, each(r.ports, asPort), usageError{errors.New("--remove-port names a port that the app does not have. It is the one of the app, such as 80, and not the one of its machine")}, portOf),
 		removeFrom(&document.SecretFiles, r.secretFiles, doesNotHave("remove-secret-file", "a file with a secret"), pathOfSecret),
 		// The ones that Nori gave the app because of its image are not in its document.
 		removeFrom(&document.Volumes, each(r.volumes, cleanFolder), usageError{errors.New("--remove-volume names a folder where the document of the app has no volume")}, folderOfVolume),
@@ -277,6 +277,16 @@ func pathOf(f app.File) string      { return f.Path }
 func limitOf(u app.Ulimit) string   { return u.Name }
 func hostOf(h app.ExtraHost) string { return h.Name }
 func itself(name string) string     { return name }
+
+// asPort writes the number of a port as portOf does, such as 80 for 080. No app has a port
+// that is no number.
+func asPort(text string) string {
+	port, err := strconv.Atoi(text)
+	if err != nil {
+		return text
+	}
+	return strconv.Itoa(port)
+}
 
 func portOf(p app.Port) string               { return strconv.Itoa(p.Container) }
 func pathOfSecret(f app.SecretFile) string   { return f.Path }

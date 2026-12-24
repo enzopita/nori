@@ -66,6 +66,20 @@ func TestPortIsRemovedAsTheAppHasIt(t *testing.T) { //nolint:tparallel // as bel
 	}
 }
 
+func TestPortIsRemovedAsItWasGiven(t *testing.T) {
+	t.Parallel()
+	_, admin, _ := startServerWithMachine(t)
+	admin.createdApp("blog/web", "--port", "080", "--port", "443")
+	admin.changed("change", "blog/web", "--remove-port", "080")
+	var left []int
+	for _, port := range admin.appNow().Ports {
+		left = append(left, port.Container)
+	}
+	if want := []int{443}; !slices.Equal(left, want) {
+		t.Errorf("the app has the ports %v, want %v", left, want)
+	}
+}
+
 // Until a change ends, nobody knows which of the two revisions the app will have.
 func TestAppHasThePortsOfBothRevisionsDuringAChange(t *testing.T) {
 	t.Parallel()
