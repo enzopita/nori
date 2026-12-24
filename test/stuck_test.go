@@ -416,15 +416,14 @@ func (i *interruption) createsWhileAway(away time.Duration, args ...string) appO
 func TestInterruptedCreationGoesOnOncePodmanCanCheckTheApp(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ commands, script string }{
-		"it does not describe the container":   {`container\ inspect\ *`, failsWith(saysOther, 125)},
-		"it does not run the health check":     {`healthcheck\ run\ *`, failsWith(saysOther, 125)},
-		"it does not answer to a health check": {`healthcheck\ run\ *`, hangs},
+		"it does not describe the container": {`container\ inspect\ *`, failsWith(saysOther, 125)},
+		"it does not run the health check":   {`healthcheck\ run\ *`, failsWith(saysOther, 125)},
 	} {
 		for when, restarts := range map[string]int{"": 0, ", after the app ended by itself once": 1} {
 			t.Run(name+when, func(t *testing.T) {
 				t.Parallel()
 				i := startsInterruption(t)
-				started := i.createsWhileAway(0, "--health-timeout", "1s")
+				started := i.createsWhileAway(0)
 				repair := i.web.breaksPodmanFor(test.commands, test.script)
 				if restarts > 0 {
 					i.web.startsAppAgain(started.AppID, restarts)
@@ -441,6 +440,30 @@ func TestInterruptedCreationGoesOnOncePodmanCanCheckTheApp(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Nori gives up on the check that hangs, and the next one passes.
+func TestInterruptedCreationGoesOnAfterAHealthCheckThatHangs(t *testing.T) {
+	t.Parallel()
+	for name, restarts := range map[string]int{"of an app that ran all the time": 0, "of an app that ended by itself once": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			started := i.createsWhileAway(0, "--health-timeout", "1s")
+			i.web.breaksPodmanFor(`healthcheck\ run\ *`, `mkdir "$HOME/hung" 2>/dev/null && `+hangs)
+			if restarts > 0 {
+				i.web.startsAppAgain(started.AppID, restarts)
+			}
+
+			i.web.startAgent("agent")
+			if o := i.admin.ended(started.ID); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if now := i.admin.appNow(); now.State != "healthy" {
+				t.Errorf("the app is %s, want healthy", now.State)
+			}
+		})
 	}
 }
 
