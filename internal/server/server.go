@@ -90,10 +90,7 @@ func Run(ctx context.Context, config Config, started func(Started) error) (err e
 		return err
 	}
 	projects := project.New(control, agents, work)
-	handler, err := api.NewHandler(control, projects, agents, authority, address.String())
-	if err != nil {
-		return err
-	}
+	handler := api.NewHandler(control, projects, agents, authority, address.String())
 	if err := projects.Resume(ctx); err != nil {
 		return err
 	}

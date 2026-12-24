@@ -3,7 +3,9 @@
 package api
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -12,7 +14,9 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -64,8 +68,19 @@ const (
 // which listens on an address. It answers nothing, not even which paths exist, to
 // a caller without a valid access token. A valid join token lets a machine join,
 // and nothing else.
-func NewHandler(control *access.Control, projects *project.Manager, agents Agents, authority *trust.Authority, listensOn string) (http.Handler, error) {
+func NewHandler(control *access.Control, projects *project.Manager, agents Agents, authority *trust.Authority, listensOn string) http.Handler {
 	huma.DefaultArrayNullable = false // no list is null, not even an empty one
+	r := routes{control: control, projects: projects, agents: agents, authority: authority, listensOn: listensOn}
+	mux := http.NewServeMux()
+	r.addTo(mux, false)
+	mux.HandleFunc("GET "+openAPIPath, r.serveDocument())
+	return authenticate(control, memory.GiveBackAfterLarge(keepDeadlines(withCodes(mux))))
+}
+
+// addTo adds every operation to a mux, and returns what describes them. What describes the
+// answers would take 1 MB for as long as the server runs, so an API that serves has none of
+// it. The one that describes goes once its document is made.
+func (r routes) addTo(mux *http.ServeMux, describes bool) *huma.OpenAPI {
 	config := huma.DefaultConfig("Nori", "1")
 	// The documentation page would load scripts from another site.
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
@@ -78,14 +93,7 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 		"joinToken":   {Type: "http", Scheme: "bearer"},
 	}
 	config.Security = []map[string][]string{{"accessToken": {}}}
-	var operations []*huma.Operation
-	config.OnAddOperation = append(config.OnAddOperation, func(_ *huma.OpenAPI, added *huma.Operation) {
-		operations = append(operations, added)
-	})
-
-	mux := http.NewServeMux()
-	api := &gatheredAPI{API: humago.New(mux, config)}
-	r := routes{api: api, control: control, projects: projects, agents: agents, authority: authority, listensOn: listensOn}
+	r.api, r.describes = humago.New(mux, config), describes
 	r.registerWhoAmI()
 	r.registerAccessTokens()
 	r.registerAuditLog()
@@ -106,14 +114,25 @@ func NewHandler(control *access.Control, projects *project.Manager, agents Agent
 	r.registerContainers()
 	r.registerRequestKeys()
 	r.registerCertificateAuthority()
-	api.addOperations()
-	described, err := documentOf(api.OpenAPI())
-	if err != nil {
-		return nil, err
+	return r.api.OpenAPI()
+}
+
+// serveDocument answers with what describes the whole API. Almost nobody asks for it, so the
+// first one who does has it made.
+func (r routes) serveDocument() http.HandlerFunc {
+	document := sync.OnceValues(func() ([]byte, error) {
+		defer memory.GiveBackSoon()
+		return json.Marshal(r.addTo(http.NewServeMux(), true))
+	})
+	return func(w http.ResponseWriter, _ *http.Request) {
+		content, err := document()
+		if err != nil {
+			writeError(w, internalError(fmt.Errorf("describe the API: %w", err)))
+			return
+		}
+		w.Header().Set("Content-Type", "application/openapi+json")
+		_, _ = w.Write(content) //nolint:errcheck // it fails when the client left, and nobody is there to tell
 	}
-	keepWhatRequestsNeed(api.OpenAPI(), operations)
-	mux.Handle("GET "+openAPIPath, described)
-	return authenticate(control, memory.GiveBackAfterLarge(keepDeadlines(withCodes(mux)))), nil
 }
 
 // exactJSON is JSON that can only mean one thing. The package json changes a text that
@@ -157,49 +176,13 @@ func waitFor(limit time.Duration) func(huma.Context, func(huma.Context)) {
 
 // routes registers the operations of the API.
 type routes struct {
-	api       *gatheredAPI
+	api       huma.API
+	describes bool // whether the operations only have to be described, or served
 	control   *access.Control
 	projects  *project.Manager
 	agents    Agents
 	authority *trust.Authority
 	listensOn string // address of the server
-}
-
-// gatheredAPI is the API while the server gathers its operations, before it has any.
-//
-// Go gives back a page of memory only when nothing in it is in use. What describes a
-// request stays, and what describes an answer goes once the document of the API is there.
-// If each operation made both, holes of 500 KB would stay between what stays. So all that
-// goes is made at once, after the requests, and lies together.
-type gatheredAPI struct {
-	huma.API
-	requests []reflect.Type // the body of each request
-	describe []func()       // describes the answers of an operation
-	add      []func()       // adds an operation
-}
-
-func (a *gatheredAPI) addOperations() {
-	for _, body := range a.requests {
-		a.describeType(body)
-	}
-	for _, describe := range a.describe {
-		describe()
-	}
-	for _, add := range a.add {
-		add()
-	}
-	a.requests, a.describe, a.add = nil, nil, nil // they hold every description
-}
-
-// describeType adds the schema of a type with a name, or of what a list or a map of it
-// has. Huma gives any other type a name that depends on its operation.
-func (a *gatheredAPI) describeType(described reflect.Type) {
-	for described.Kind() == reflect.Slice || described.Kind() == reflect.Map || described.Kind() == reflect.Pointer {
-		described = described.Elem()
-	}
-	if described.Kind() == reflect.Struct && described.Name() != "" {
-		a.OpenAPI().Components.Schemas.Schema(described, true, "")
-	}
 }
 
 // registerRead adds an operation that changes nothing. It finds a D, and answer says it in
@@ -221,63 +204,55 @@ func registerRead[I, D, B any](
 // which it can fail besides the ones that every operation shares. An error of another kind
 // is a failure of the server.
 func register[I, B any](r routes, operation huma.Operation, named []failure, handler func(context.Context, *I) (B, error)) {
-	type response struct{ Body B }
-	add(r, operation, named, func(ctx context.Context, request *I) (*response, error) {
+	if r.describes {
+		body := r.api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[B](), true, "")
+		status := strconv.Itoa(cmp.Or(operation.DefaultStatus, http.StatusOK))
+		operation.Responses = map[string]*huma.Response{status: {
+			Content: map[string]*huma.MediaType{"application/json": {Schema: body}},
+		}}
+	}
+	add(r, operation, named, func(ctx context.Context, request *I) (*inJSON, error) {
 		body, err := handler(ctx, request)
 		if err != nil {
 			return nil, err
 		}
-		return &response{body}, nil
+		return &inJSON{body}, nil
 	})
 }
 
-// add adds an operation with a response of Huma to the API, once addOperations runs. The
-// operation describes an answer that is not in JSON.
-//
-// The binary has a copy of this function for each operation, and nearly all of the binary
-// is in memory. So what does not need the types is in gather, which it has only once.
+// inJSON is an answer in JSON. Huma would keep a description of any other type of body.
+type inJSON struct{ Body any }
+
+// add adds an operation with a response of Huma.
 func add[I, O any](r routes, operation huma.Operation, named []failure, handler func(context.Context, *I) (*O, error)) {
-	gathered := r.api.gather(operation, named, reflect.TypeFor[I](), reflect.TypeFor[O]())
-	r.api.add = append(r.api.add, func() {
-		failures := gathered.failures // or each handler would keep the whole description in memory
-		huma.Register(r.api.API, gathered.Operation, func(ctx context.Context, request *I) (*O, error) {
-			response, err := handler(ctx, request)
-			if err != nil {
-				return nil, answerTo(err, failures)
-			}
-			return response, nil
-		})
+	failures := r.complete(&operation, named, reflect.TypeFor[I]())
+	huma.Register(r.api, operation, func(ctx context.Context, request *I) (*O, error) {
+		response, err := handler(ctx, request)
+		if err != nil {
+			return nil, answerTo(err, failures)
+		}
+		return response, nil
 	})
 }
 
-// gatheredOperation is an operation that waits for addOperations.
-type gatheredOperation struct {
-	huma.Operation
-	failures []failure // every way in which it can fail
-}
-
-// gather keeps what there is to describe about an operation that takes a request and
-// returns a response, and returns the operation as it has to be once that is described.
-func (a *gatheredAPI) gather(operation huma.Operation, named []failure, request, response reflect.Type) *gatheredOperation {
-	body, takesBody := request.FieldByName("Body")
-	if takesBody {
-		a.requests = append(a.requests, body.Type)
-	} else {
+// complete gives an operation what it shares with others, and returns every way in which it
+// can fail.
+func (r routes) complete(operation *huma.Operation, named []failure, request reflect.Type) []failure {
+	_, takesBody := request.FieldByName("Body")
+	if !takesBody {
 		operation.Middlewares = append(operation.Middlewares, refuseBody)
 	}
 	if operation.Method != http.MethodGet && strings.Contains(operation.Path, "{project}/") {
 		named = append(slices.Clone(named), projectReserved, projectPartlyRemoved) // nothing of such a project changes
 	}
-	gathered := &gatheredOperation{operation, failuresOf(named, takesBody)}
-	a.describe = append(a.describe, func() {
-		if answer, ok := response.FieldByName("Body"); ok {
-			a.describeType(answer.Type)
-		}
-		described := describe(gathered.failures, a.OpenAPI().Components.Schemas)
-		maps.Copy(described, gathered.Responses)
-		gathered.Responses = described
-	})
-	return gathered
+	failures := failuresOf(named, takesBody)
+	if r.describes {
+		described := describe(failures, r.api.OpenAPI().Components.Schemas)
+		maps.Copy(described, operation.Responses)
+		operation.Responses = described
+	}
+	operation.Hidden = !r.describes
+	return failures
 }
 
 // Identity is who the server says is behind an access token.
