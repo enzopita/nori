@@ -87,7 +87,9 @@ depends = ["build:*"]
 [tasks."build:amd64"]
 description = "Build for x86-64"
 env = { CGO_ENABLED = "0", GOOS = "linux", GOARCH = "amd64" }
-run = "go build -trimpath -ldflags=-s -o dist/nori-linux-amd64 ./cmd/nori"
+# Go begins each function at a multiple of 32 bytes here, and of 16 on ARM64. What is empty in
+# between takes memory like the rest of the program.
+run = 'go build -trimpath -ldflags "-s -funcalign=16" -o dist/nori-linux-amd64 ./cmd/nori'
 
 [tasks."build:arm64"]
 description = "Build for ARM64"
