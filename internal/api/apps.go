@@ -205,53 +205,40 @@ func whyNotStarted(err error) error {
 	return InvalidDocument(err)
 }
 
+func appsOf(found []project.App) Apps { return Apps{Apps: each(found, appOf)} }
+
+// InApp is what the path of whatever an app has says.
+type InApp struct {
+	InProject
+	App AppName `path:"app" doc:"Name of the app"`
+}
+
 func (r routes) registerApps() {
-	type listResponse struct{ Body Apps }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "list-apps",
 		Method:      http.MethodGet,
 		Path:        AppsPath,
 		Summary:     "List the apps of every project that the access token covers",
-	}, nil, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
-		apps, err := r.projects.Apps(ctx, identityFrom(ctx))
-		if err != nil {
-			return nil, err
-		}
-		return &listResponse{Body: Apps{Apps: each(apps, appOf)}}, nil
+	}, nil, appsOf, func(ctx context.Context, by access.Identity, _ *struct{}) ([]project.App, error) {
+		return r.projects.Apps(ctx, by)
 	})
 
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "list-apps-of-project",
 		Method:      http.MethodGet,
 		Path:        ProjectsPath + "/{project}/apps",
 		Summary:     "List the apps of a project",
-	}, []failure{projectNotFound}, func(ctx context.Context, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-	},
-	) (*listResponse, error) {
-		apps, err := r.projects.AppsOfProject(ctx, identityFrom(ctx), string(request.Project))
-		if err != nil {
-			return nil, err
-		}
-		return &listResponse{Body: Apps{Apps: each(apps, appOf)}}, nil
+	}, []failure{projectNotFound}, appsOf, func(ctx context.Context, by access.Identity, request *InProject) ([]project.App, error) {
+		return r.projects.AppsOfProject(ctx, by, string(request.Project))
 	})
 
-	type showResponse struct{ Body App }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "get-app",
 		Method:      http.MethodGet,
 		Path:        ProjectsPath + "/{project}/apps/{app}",
 		Summary:     "Show an app",
-	}, []failure{projectNotFound, appNotFound}, func(ctx context.Context, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		App     AppName     `path:"app" doc:"Name of the app"`
-	},
-	) (*showResponse, error) {
-		found, err := r.projects.App(ctx, identityFrom(ctx), string(request.Project), string(request.App))
-		if err != nil {
-			return nil, err
-		}
-		return &showResponse{Body: appOf(found)}, nil
+	}, []failure{projectNotFound, appNotFound}, appOf, func(ctx context.Context, by access.Identity, request *InApp) (project.App, error) {
+		return r.projects.App(ctx, by, string(request.Project), string(request.App))
 	})
 
 	registerChange(r, huma.Operation{
@@ -264,8 +251,8 @@ func (r routes) registerApps() {
 		MaxBodyBytes:  maxWithDocument,
 		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
 	}, []failure{permissionDenied, projectNotFound, appNameTaken, machineNotFound, machineRequired, machineOffline, secretNotFound, volumeElsewhere, operationRunning, portInUse}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		Body    NewApp
+		InProject
+		Body NewApp
 	},
 	) (project.Operation, error) {
 		if err := InvalidField("body.name", request.Body.Name.Check()); err != nil {
@@ -299,9 +286,8 @@ func (r routes) registerApps() {
 		MaxBodyBytes:  maxWithDocument,
 		Middlewares:   huma.Middlewares{waitFor(documentTimeout)},
 	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, secretNotFound, volumeElsewhere, operationRunning, drift, dependencyGone, appOutdated, machineOffline, portInUse}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		App     AppName     `path:"app" doc:"Name of the app"`
-		Body    ChangedApp
+		InApp
+		Body ChangedApp
 	},
 	) (project.StartedChange, error) {
 		if err := InvalidDocument(request.Body.Document.Check()); err != nil {
@@ -328,9 +314,8 @@ func (r routes) registerApps() {
 			"Everything else is as when an app changes, with the ID and the revision that the caller knows. A job does not run because of this.",
 		DefaultStatus: http.StatusAccepted,
 	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionNotFound, cannotGoBack, revisionChanged, drift, appOutdated, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		App     AppName     `path:"app" doc:"Name of the app"`
-		Body    BackToRevision
+		InApp
+		Body BackToRevision
 	},
 	) (project.StartedChange, error) {
 		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
@@ -347,9 +332,8 @@ func (r routes) registerApps() {
 			"Everything else is as when an app changes, with the ID and the revision that the caller knows. A job does not run because of this.",
 		DefaultStatus: http.StatusAccepted,
 	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, drift, appOutdated, dependencyGone, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		App     AppName     `path:"app" doc:"Name of the app"`
-		Body    SeenApp
+		InApp
+		Body SeenApp
 	},
 	) (project.StartedChange, error) {
 		from := project.Seen{App: string(request.Body.ID), Revision: request.Body.Revision}
@@ -382,10 +366,9 @@ func (r routes) registerApps() {
 		Description:   "It removes the container of the app and what Nori created for it on the machine, except its volumes, which stay with their data. The name is then free for another app. An app that others depend on cannot be removed.",
 		DefaultStatus: http.StatusAccepted,
 	}, []failure{permissionDenied, projectNotFound, appNotFound, revisionChanged, appInUse, operationRunning, machineOffline}, startedOf, func(ctx context.Context, by access.Identity, request *struct {
-		Project  ProjectName `path:"project" doc:"Name of the project"`
-		App      AppName     `path:"app" doc:"Name of the app"`
-		ID       AppID       `query:"id" required:"true" doc:"ID of the app that was confirmed. If another app has the name now, nothing is removed"`
-		Revision int64       `query:"revision" required:"true" minimum:"0" doc:"Number of the revision that the app had when it was confirmed, or 0 if it had none. If it has another one now, nothing is removed"`
+		InApp
+		ID       AppID `query:"id" required:"true" doc:"ID of the app that was confirmed. If another app has the name now, nothing is removed"`
+		Revision int64 `query:"revision" required:"true" minimum:"0" doc:"Number of the revision that the app had when it was confirmed, or 0 if it had none. If it has another one now, nothing is removed"`
 	},
 	) (project.StartedChange, error) {
 		confirmed := project.Seen{App: string(request.ID), Revision: request.Revision}
@@ -403,11 +386,7 @@ func (r routes) registerAppChange(action, summary string, also []failure, descri
 		Summary:       summary,
 		Description:   description,
 		DefaultStatus: http.StatusAccepted,
-	}, append([]failure{permissionDenied, projectNotFound, appNotFound, operationRunning, machineOffline}, also...), startedOf, func(ctx context.Context, by access.Identity, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		App     AppName     `path:"app" doc:"Name of the app"`
-	},
-	) (project.StartedChange, error) {
+	}, append([]failure{permissionDenied, projectNotFound, appNotFound, operationRunning, machineOffline}, also...), startedOf, func(ctx context.Context, by access.Identity, request *InApp) (project.StartedChange, error) {
 		return start(ctx, by, string(request.Project), string(request.App))
 	})
 }

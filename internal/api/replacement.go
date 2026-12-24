@@ -131,23 +131,18 @@ func replacedAppsOf(o project.Operation) []ReplacedApp {
 func (r routes) registerSecretReplacement() {
 	const path = ProjectsPath + "/{project}/secrets/{secret}"
 
-	type usesResponse struct{ Body SecretUses }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "get-secret-uses",
 		Method:      http.MethodGet,
 		Path:        path + "/uses",
 		Summary:     "Show the apps that get a new value of a secret",
 		Description: "It needs what replacing the secret needs.",
-	}, []failure{permissionDenied, projectNotFound, secretNotFound}, func(ctx context.Context, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		Secret  SecretName  `path:"secret" doc:"Name of the secret"`
+	}, []failure{permissionDenied, projectNotFound, secretNotFound}, secretUsesOf, func(ctx context.Context, by access.Identity, request *struct {
+		InProject
+		Secret SecretName `path:"secret" doc:"Name of the secret"`
 	},
-	) (*usesResponse, error) {
-		found, err := r.projects.SecretUses(ctx, identityFrom(ctx), string(request.Project), string(request.Secret))
-		if err != nil {
-			return nil, err
-		}
-		return &usesResponse{Body: secretUsesOf(found)}, nil
+	) (project.SecretUses, error) {
+		return r.projects.SecretUses(ctx, by, string(request.Project), string(request.Secret))
 	})
 
 	registerChange(r, huma.Operation{
@@ -162,9 +157,9 @@ func (r routes) registerSecretReplacement() {
 		MaxBodyBytes:  newSecretMaxBody,
 	}, []failure{permissionDenied, projectNotFound, secretNotFound, secretUsesChanged, operationRunning, machineOffline, drift, dependencyGone}, startedReplacementOf,
 		func(ctx context.Context, by access.Identity, request *struct {
-			Project ProjectName `path:"project" doc:"Name of the project"`
-			Secret  SecretName  `path:"secret" doc:"Name of the secret"`
-			Body    SecretReplacement
+			InProject
+			Secret SecretName `path:"secret" doc:"Name of the secret"`
+			Body   SecretReplacement
 		},
 		) (project.StartedReplacement, error) {
 			body := request.Body

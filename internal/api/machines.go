@@ -126,19 +126,16 @@ type JoinedMachine struct {
 	Certificate []byte `json:"certificate" doc:"Certificate with which the agent connects, in DER"`
 }
 
+func machinesOf(found []access.Machine) Machines { return Machines{Machines: each(found, machineOf)} }
+
 func (r routes) registerMachines() {
-	type listResponse struct{ Body Machines }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "list-machines",
 		Method:      http.MethodGet,
 		Path:        MachinesPath,
 		Summary:     "List the machines",
-	}, nil, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
-		machines, err := r.control.Machines(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return &listResponse{Body: Machines{Machines: each(machines, machineOf)}}, nil
+	}, nil, machinesOf, func(ctx context.Context, _ access.Identity, _ *struct{}) ([]access.Machine, error) {
+		return r.control.Machines(ctx)
 	})
 
 	registerChangeWithoutAnswer(r, huma.Operation{
@@ -182,8 +179,7 @@ func (r routes) registerMachines() {
 		return r.control.CreateJoinToken(ctx, by)
 	})
 
-	type joinResponse struct{ Body JoinedMachine }
-	register(r.api, huma.Operation{
+	register(r, huma.Operation{
 		OperationID:   "join",
 		Method:        http.MethodPost,
 		Path:          JoinPath,
@@ -191,7 +187,7 @@ func (r routes) registerMachines() {
 		DefaultStatus: http.StatusCreated,
 		Security:      []map[string][]string{{"joinToken": {}}},
 		Middlewares:   huma.Middlewares{r.recordUnclearJoin},
-	}, []failure{machineNameTaken}, func(ctx context.Context, request *struct{ Body JoiningMachine }) (*joinResponse, error) {
+	}, []failure{machineNameTaken}, func(ctx context.Context, request *struct{ Body JoiningMachine }) (JoinedMachine, error) {
 		machine := access.Machine{
 			Name:          string(request.Body.Name),
 			Architecture:  request.Body.Architecture,
@@ -199,12 +195,12 @@ func (r routes) registerMachines() {
 		}
 		certificate, err := r.control.Join(ctx, joiningFrom(ctx), machine, request.Body.CertificateRequest)
 		if errors.Is(err, access.ErrNotCertificateRequest) {
-			return nil, InvalidField("body.certificate_request", err)
+			return JoinedMachine{}, InvalidField("body.certificate_request", err)
 		}
 		if err != nil {
-			return nil, err
+			return JoinedMachine{}, err
 		}
-		return &joinResponse{Body: JoinedMachine{Certificate: certificate}}, nil
+		return JoinedMachine{Certificate: certificate}, nil
 	})
 }
 

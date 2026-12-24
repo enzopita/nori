@@ -94,8 +94,7 @@ type Agents interface {
 
 // registerContainers offers containers only to be read.
 func (r routes) registerContainers() {
-	type listResponse struct{ Body Containers }
-	register(r.api, huma.Operation{
+	register(r, huma.Operation{
 		OperationID: "list-containers",
 		Method:      http.MethodGet,
 		Path:        ContainersPath,
@@ -104,22 +103,18 @@ func (r routes) registerContainers() {
 	}, []failure{machineNotFound}, func(ctx context.Context, request *struct {
 		Machine MachineName `query:"machine" doc:"Name of the only machine whose containers to list"`
 	},
-	) (*listResponse, error) {
+	) (Containers, error) {
 		machines, err := r.control.Machines(ctx)
 		if err != nil {
-			return nil, err
+			return Containers{}, err
 		}
 		if request.Machine != "" {
 			machines = slices.DeleteFunc(machines, func(m access.Machine) bool { return m.Name != string(request.Machine) })
 			if len(machines) == 0 {
-				return nil, access.ErrMachineNotFound
+				return Containers{}, access.ErrMachineNotFound
 			}
 		}
-		list, err := r.listContainers(ctx, identityFrom(ctx), machines)
-		if err != nil {
-			return nil, err
-		}
-		return &listResponse{Body: list}, nil
+		return r.listContainers(ctx, identityFrom(ctx), machines)
 	})
 }
 

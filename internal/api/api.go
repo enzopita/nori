@@ -202,17 +202,45 @@ func (a *gatheredAPI) describeType(described reflect.Type) {
 	}
 }
 
-// register adds an operation to the API, once addOperations runs, with the ways in which
-// it can fail besides the ones that every operation shares. An error of another kind is a
-// failure of the server. The operation describes an answer that is not in JSON.
+// registerRead adds an operation that changes nothing. It finds a D, and answer says it in
+// the format of the API.
+func registerRead[I, D, B any](
+	r routes, operation huma.Operation, named []failure, answer func(D) B,
+	find func(ctx context.Context, by access.Identity, request *I) (D, error),
+) {
+	register(r, operation, named, func(ctx context.Context, request *I) (nothing B, err error) {
+		found, err := find(ctx, identityFrom(ctx), request)
+		if err != nil {
+			return nothing, err
+		}
+		return answer(found), nil
+	})
+}
+
+// register adds an operation whose handler returns the body of the answer, with the ways in
+// which it can fail besides the ones that every operation shares. An error of another kind
+// is a failure of the server.
+func register[I, B any](r routes, operation huma.Operation, named []failure, handler func(context.Context, *I) (B, error)) {
+	type response struct{ Body B }
+	add(r, operation, named, func(ctx context.Context, request *I) (*response, error) {
+		body, err := handler(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		return &response{body}, nil
+	})
+}
+
+// add adds an operation with a response of Huma to the API, once addOperations runs. The
+// operation describes an answer that is not in JSON.
 //
 // The binary has a copy of this function for each operation, and nearly all of the binary
 // is in memory. So what does not need the types is in gather, which it has only once.
-func register[I, O any](api *gatheredAPI, operation huma.Operation, named []failure, handler func(context.Context, *I) (*O, error)) {
-	gathered := api.gather(operation, named, reflect.TypeFor[I](), reflect.TypeFor[O]())
-	api.add = append(api.add, func() {
+func add[I, O any](r routes, operation huma.Operation, named []failure, handler func(context.Context, *I) (*O, error)) {
+	gathered := r.api.gather(operation, named, reflect.TypeFor[I](), reflect.TypeFor[O]())
+	r.api.add = append(r.api.add, func() {
 		failures := gathered.failures // or each handler would keep the whole description in memory
-		huma.Register(api.API, gathered.Operation, func(ctx context.Context, request *I) (*O, error) {
+		huma.Register(r.api.API, gathered.Operation, func(ctx context.Context, request *I) (*O, error) {
 			response, err := handler(ctx, request)
 			if err != nil {
 				return nil, answerTo(err, failures)
@@ -260,15 +288,14 @@ type Identity struct {
 }
 
 func (r routes) registerWhoAmI() {
-	type response struct{ Body Identity }
-	register(r.api, huma.Operation{
+	register(r, huma.Operation{
 		OperationID: "whoami",
 		Method:      http.MethodGet,
 		Path:        WhoAmIPath,
 		Summary:     "Show the user and the permission of the access token in use, and what it covers",
-	}, nil, func(ctx context.Context, _ *struct{}) (*response, error) {
+	}, nil, func(ctx context.Context, _ *struct{}) (Identity, error) {
 		identity := identityFrom(ctx)
-		return &response{Body: Identity{User: identity.User, Permission: Permission(identity.Permission), Scope: scopeOf(identity.Scope)}}, nil
+		return Identity{User: identity.User, Permission: Permission(identity.Permission), Scope: scopeOf(identity.Scope)}, nil
 	})
 }
 
