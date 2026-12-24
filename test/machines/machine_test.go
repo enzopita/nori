@@ -252,6 +252,22 @@ func (m *machine) prepare(t *testing.T) result {
 	return r
 }
 
+// deletedAtTheEnd deletes a file of the machines once the test ends, because the tests after it
+// use the same machines.
+func deletedAtTheEnd(t *testing.T, on []*machine, file string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), patience)
+		defer cancel()
+		if err := atOnce(on, func(m *machine) error {
+			_, err := m.execute(ctx, "sudo rm -f "+file, nil, nil)
+			return err
+		}); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 // restart starts the machine again, and waits until it lets this run sign in.
 func (m *machine) restart(t *testing.T) {
 	t.Helper()

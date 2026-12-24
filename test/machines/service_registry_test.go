@@ -44,13 +44,8 @@ func startPrivateRegistry(t *testing.T, home *machine, on []*machine) *privateRe
 			said, err := home.execute(ctx, "sudo -iu nori podman logs registry 2>&1 | tail -n 30", nil, nil)
 			t.Logf("the log of the registry, with the error %v:\n%s", err, said.stdout)
 		}
-		if err := atOnce(on, func(m *machine) error {
-			_, err := m.execute(ctx, "sudo rm -f "+settings, nil, nil)
-			return err
-		}); err != nil {
-			t.Error(err)
-		}
 	})
+	deletedAtTheEnd(t, on, settings)
 	for _, m := range on {
 		m.must(t, fmt.Sprintf(`printf '[[registry]]\nlocation = %q\ninsecure = true\n' | sudo -u nori sh -c 'mkdir -p %s && cat >%s'`, r.host, directory, settings))
 	}
