@@ -56,16 +56,7 @@ func (m *Manager) beginReady(ctx context.Context, id string) error {
 	ready := readyParts(whole)
 	for i := range ready {
 		part := ready[i]
-		alone, err := m.control.UnfinishedOperation(ctx, part.ID) // which has the config files too
-		if errors.Is(err, store.ErrNotFound) {
-			continue // it ended
-		}
-		if err != nil {
-			return err
-		}
-		offered := part
-		offered.Document = alone.Document
-		agent, allowed := m.allow(ctx, offered)
+		agent, allowed := m.allow(ctx, part)
 		if !allowed {
 			continue
 		}

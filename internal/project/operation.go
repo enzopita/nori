@@ -363,26 +363,23 @@ const wentOffline = "the machine went offline before it could begin, and nothing
 const couldNotLet = "the server could not let the machine begin, and nothing changed. The log of the server says why"
 
 // offer gives an operation to the agent of its machine, which does nothing yet. It
-// returns why the machine did not take it, or nothing if it did. An operation that gives
-// the app again what it has can come with the document of the app in outline. The whole one
-// is read here, and not in the change that started it, because the other changes wait for
-// that one.
+// returns why the machine did not take it, or nothing if it did. The operation can come with
+// its documents in outline: only this reads the whole ones, and not the change that started
+// it, because the other changes wait for that one.
 func (m *Manager) offer(ctx context.Context, operation Operation) (agent Agent, refused string) {
 	machine := operation.App.Machine
 	agent, err := m.agents.Of(machine.Fingerprint)
 	if err != nil {
 		return nil, wentOffline
 	}
-	if operation.GivesAgain() {
-		whole, err := m.control.UnfinishedOperation(ctx, operation.ID)
-		if err != nil {
-			if ctx.Err() == nil && !errors.Is(err, store.ErrNotFound) { // which means that it ended
-				slog.Error("could not read what an operation needs", "operation", operation.ID, "error", err)
-			}
-			return nil, couldNotLet
+	whole, err := m.control.UnfinishedOperation(ctx, operation.ID)
+	if err != nil {
+		if ctx.Err() == nil && !errors.Is(err, store.ErrNotFound) { // which means that it ended
+			slog.Error("could not read what an operation needs", "operation", operation.ID, "error", err)
 		}
-		operation.App.Document = whole.App.Document
+		return nil, couldNotLet
 	}
+	operation.Document, operation.App.Document = whole.Document, whole.App.Document
 	order := orderOf(operation)
 	if operation.Action.NeedsNoDrift() {
 		recorded := m.unitOf(operation.App)
