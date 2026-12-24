@@ -151,7 +151,7 @@ func TestAgentAsksTheServerBeforeItRunsWhatSomeoneChanged(t *testing.T) {
 	for name, test := range map[string]struct {
 		leaves  func(i *interruption) (operation string)
 		happens string   // one of driftOfApp
-		drift   []string // once the server lets the operation go on, which starts the app
+		drift   []string // once the server lets the operation go on
 	}{
 		"in a restart":                             {(*interruption).leavesAnUnreadyRestart, edited, unitAndContainer},
 		"in a restart, with systemctl edit":        {(*interruption).leavesAnUnreadyRestart, "someone used systemctl edit", unit},
@@ -159,7 +159,7 @@ func TestAgentAsksTheServerBeforeItRunsWhatSomeoneChanged(t *testing.T) {
 		"in a restart, with a file for Quadlet":    {(*interruption).leavesAnUnreadyRestart, "someone added a file for Quadlet", unit},
 		"in a change":                              {(*interruption).leavesAnUnreadyChange, edited, unit},
 		"in a change that goes back":               {(*interruption).leavesAChangeThatGoesBack, edited, unitAndContainer},
-		"while it was applied again":               {(*interruption).leavesAnUnreadyApply, edited, unit},
+		"while it was applied again":               {(*interruption).leavesAnUnreadyApply, edited, []string{}},
 		"while the value of a secret was replaced": {(*interruption).leavesAnUnreadyReplacement, edited, unit},
 	} {
 		t.Run(name, func(t *testing.T) {

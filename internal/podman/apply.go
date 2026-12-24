@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/enzopita/nori/internal/app"
+	"github.com/enzopita/nori/internal/systemd"
 )
 
 // apply makes an app as its order says, and waits until it is ready if someone wants it to
@@ -33,6 +34,10 @@ func (o *operation) apply(ctx context.Context) (app.Outcome, error) {
 		if made, err = o.notes.Made(); err != nil {
 			return app.Outcome{}, err
 		}
+	} else if o.order.Action == app.Apply {
+		if made, err = o.goOn(ctx, made); err != nil {
+			return outcomeOf(ctx, false, err)
+		}
 	}
 	if !made.Replaced {
 		if err := o.replaceAll(ctx, made); err != nil {
@@ -48,6 +53,49 @@ func (o *operation) apply(ctx context.Context) (app.Outcome, error) {
 	}
 	cleanBefore(ctx, o.order, made.Next)
 	return made.withImage(outcome), nil
+}
+
+// goOn returns from where apply goes on after an interruption, in which someone can have
+// changed the app. If its unit is the one that the operation prepared, that is where it was.
+// systemd reads the units again before that, because it starts what it read last.
+//
+// If not, whoever applied the app again asked for what the server recorded, so the app gets
+// everything again.
+func (o *operation) goOn(ctx context.Context, made Made) (Made, error) {
+	id := o.order.App.ID
+	if _, err := systemd.Control(ctx, "daemon-reload"); err != nil {
+		return made, err
+	}
+	now, err := look(ctx, id)
+	if err != nil {
+		return made, err
+	}
+	added, err := additionsTo(id, now)
+	if err != nil {
+		return made, err
+	}
+	unit, err := readUnit(id)
+	isAsPrepared := err == nil && unit == string(o.unitFor(made.Next)) && len(added) == 0
+	changed, err := compareFiles(id, made.Next)
+	if err != nil {
+		return made, err
+	}
+	if isAsPrepared && len(changed) == 0 {
+		return made, nil
+	}
+	if made.Installed { // otherwise, replaceAll does the rest
+		slog.Warn("someone changed an app while its operation was interrupted, so the app gets everything again", "app", id, "operation", o.order.Operation)
+		if err := o.findFirstAttempt(ctx, given); err != nil { // so that the app does not get its time again
+			return made, err
+		}
+		if err := o.replaceUnit(ctx, made); err != nil {
+			return made, err
+		}
+	}
+	if _, err := writeFiles(o.order); err != nil {
+		return made, err
+	}
+	return o.notes.Made()
 }
 
 // prepareAgain does all that comes before apply changes something that the app has. It
@@ -121,7 +169,7 @@ func (o *operation) replaceAll(ctx context.Context, made Made) error {
 		if err := refuseFoundContainerOfOthers(ctx, o.order.App.ID); err != nil {
 			return err
 		}
-	} else if err := o.replaceUnit(ctx, o.unitFor(made.Next)); err != nil {
+	} else if err := o.replaceUnit(ctx, made); err != nil {
 		return err
 	}
 	if err := stopUnit(ctx, o.order.App.ID); err != nil {
@@ -139,7 +187,11 @@ func (o *operation) replaceAll(ctx context.Context, made Made) error {
 
 // replaceUnit replaces the unit of an app and what someone added to it. The app gets the
 // network of its project too, which goes with the last unit that uses it.
-func (o *operation) replaceUnit(ctx context.Context, content []byte) error {
+//
+// If the operation did this before an interruption, the app can run what someone changed, so
+// it stops first. Another interruption then leaves either something that shows that the app is
+// not as prepared, or an app that only has to start.
+func (o *operation) replaceUnit(ctx context.Context, made Made) error {
 	o.apps.reserving.Lock()
 	defer o.apps.reserving.Unlock()
 	if err := o.notes.Begin(app.Stopping); err != nil {
@@ -148,10 +200,15 @@ func (o *operation) replaceUnit(ctx context.Context, content []byte) error {
 	if err := reserve(ctx, o.order.App, true); err != nil {
 		return err
 	}
+	if made.Installed {
+		if err := stopForGood(ctx, o.order.App.ID); err != nil {
+			return err
+		}
+	}
 	if err := dropAdditions(ctx, o.order.App.ID); err != nil {
 		return err
 	}
-	if err := writeUnit(ctx, o.order.App.ID, content); err != nil {
+	if err := writeUnit(ctx, o.order.App.ID, o.unitFor(made.Next)); err != nil {
 		return err
 	}
 	return o.notes.Keep(func(m *Made) { m.Installed = true })

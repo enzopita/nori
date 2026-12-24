@@ -159,7 +159,6 @@ func TestContainerOfAUnitThatSomeoneChangedIsNotTheOneOfTheRevision(t *testing.T
 		"in a restart, with a file for Quadlet":    {(*interruption).leavesAnUnreadyRestart, addsAFileForQuadlet, both, container},
 		"in a change that goes back":               {(*interruption).leavesAChangeThatGoesBack, editsUnit, both, container},
 		"in a change":                              {(*interruption).leavesAnUnreadyChange, editsUnit, unit, nil},
-		"while it was applied again":               {(*interruption).leavesAnUnreadyApply, editsUnit, unit, nil},
 		"while the value of a secret was replaced": {(*interruption).leavesAnUnreadyReplacement, editsUnit, unit, nil},
 	} {
 		t.Run(name, func(t *testing.T) {

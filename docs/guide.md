@@ -510,6 +510,8 @@ nori app apply blog/web
 
 That gives the app its current revision with a new container, and loses what is different on the machine: what was changed by hand, or what an abandoned change did. It receives its [secrets](#secrets) again too, with the values of now, also if someone deleted them from Podman. Its volumes stay the same ones, with their data. If the machine does not have one of them anymore, nothing changes, and the error names it. Its ports stay the same ones too. An app that should be stopped stays stopped. To keep a change that someone made by hand, make it with Nori after that.
 
+If the agent stops in the middle of this, someone can change the app before it is back. The app then loses that change too.
+
 ### Private images
 
 To use images from a private registry, give the project a credential for it, which needs `admin` over the project. `nori` asks for the password without showing it:
