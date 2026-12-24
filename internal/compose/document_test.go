@@ -116,8 +116,8 @@ func TestPlanShowsEveryOptionThatAnAppIsCreatedWith(t *testing.T) {
 	}
 }
 
-// Whoever can read the project sees them in the app. A text of the .env can be a password
-// that nothing recognizes, and a number cannot.
+// Whoever approves a plan has to see which port opens, and whoever can read the project sees
+// these numbers in the app. The text of the .env stays hidden, as it can be a password.
 func TestPlanShowsTheNumbersOfTheEnv(t *testing.T) {
 	t.Parallel()
 	const file = `
