@@ -187,8 +187,15 @@ func TestForgettingAMachineAsksInATerminal(t *testing.T) {
 			if code := term.exitCode(); (code == 0) != test.forgets {
 				t.Errorf("machine forget exited with %d:\n%s", code, term.screen.String())
 			}
-			if forgot := len(i.admin.machines()) == 0 && len(i.admin.apps()) == 0; forgot != test.forgets {
-				t.Errorf("forgot the machine: %v, want %v", forgot, test.forgets)
+			left := 1 // the machine, and its app
+			if test.forgets {
+				left = 0
+			}
+			if machines := i.admin.machines(); len(machines) != left {
+				t.Errorf("the server has the machines %+v, want %d", machines, left)
+			}
+			if apps := i.admin.apps(); len(apps) != left {
+				t.Errorf("the server has the apps %+v, want %d", apps, left)
 			}
 		})
 	}
