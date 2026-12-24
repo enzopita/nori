@@ -194,6 +194,52 @@ func TestRestoredAgentKeepsTheSecretsThatWereReplacedSince(t *testing.T) {
 	}
 }
 
+// The backup is from before the first step, and only a step that replaces something has to be in
+// it. What the operation does first can be something else the second time.
+func TestRestoredAgentBeginsWithAnotherStep(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		meanwhile func(web *computer)
+		steps     []string
+		downloads int // in all
+	}{
+		"because the image is gone":                {(*computer).losesImages, []string{"waiting", "downloading", "stopping", "starting", "checking"}, 3},
+		"because there is nothing to wait for now": {func(*computer) {}, []string{"waiting", "stopping", "starting", "checking"}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			i.web.checksAppsWith("true")
+			db := i.admin.createdApp("blog/db", "--health-cmd", "ready", "--ready-timeout", "1m") // the commands of the test take a while
+			i.admin.addRegistryCredential("blog", "ghcr.io", "octocat", registryPassword)
+			i.web.hasPrivateImages("ghcr.io", "octocat", registryPassword)
+			i.admin.createdApp("blog/web", "--image", "ghcr.io/owner/site:2", "--depends-on", "db=healthy")
+			i.web.passesChecksOfOthers(db.ID)
+			i.web.breaksPodmanFor(`image\ inspect\ *`, waitsToGoOn)
+			started := readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait")
+			i.web.waitForRecord(started.ID, `"allowed":true`)
+			backup := i.web.backUpAgent()
+			i.web.goesOn()
+			i.admin.waitForStep(started.ID, "waiting")
+
+			i.restoresAgent(backup)
+			test.meanwhile(i.web)
+			i.web.checksAppsWith("true")
+			i.web.startAgent("agent")
+			o := i.admin.ended(started.ID)
+			if o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if !slices.Equal(o.steps(), test.steps) {
+				t.Errorf("the steps are %q, want %q", o.steps(), test.steps)
+			}
+			if got := i.web.downloads(); got != test.downloads {
+				t.Errorf("the machine downloaded images %d times, want %d", got, test.downloads)
+			}
+		})
+	}
+}
+
 // The number of the agent says that it is not the last one, and the server refuses it.
 func TestAgentThatWasRefusedDoesNothingWithoutTheServer(t *testing.T) {
 	t.Parallel()

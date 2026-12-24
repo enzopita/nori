@@ -613,7 +613,9 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 	if !goesOn {
 		return
 	}
-	for seen := len(operation.Steps); ; {
+	// The agent counts its own steps. If it is from a backup, they can be other ones than the
+	// server has, so what it began has to be heard once in each connection.
+	for seen := 0; ; {
 		var progress app.Progress
 		answered := m.insist(ctx, agent, operation, func() (err error) {
 			progress, err = progressOf(ctx, agent, operation, seen)
