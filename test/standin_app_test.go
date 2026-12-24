@@ -76,7 +76,8 @@ const podmanForApps = `"volume ls --format json")
 			continue
 		fi
 		if grep -q '^PodmanArgs="--health-cmd=' "$unit"; then
-			check='{"Test":["CMD","/of-the-app"]}'
+			seconds=$(sed -n 's/^HealthTimeout=\([0-9]*\)s$/\1/p' "$unit")
+			check="{\"Test\":[\"CMD\",\"/of-the-app\"],\"Timeout\":${seconds:-30}000000000}"
 		elif [ -e "$HOME/image-check-in-$name" ] && ! grep -qx 'HealthCmd=none' "$unit"; then
 			check='{"Test":["CMD-SHELL","/of-the-image"]}'
 		fi

@@ -36,7 +36,7 @@ func (o *operation) waitUntilReady(ctx context.Context, timeout string, since ti
 		since = now // the clock of a machine that started again can be behind for a while
 	}
 	exitCode := ""
-	check := appCheck{app: appID, timeout: timeout, begun: since, deadline: since.Add(limit)}
+	check := appCheck{app: appID, timeout: timeout, begun: since, deadline: since.Add(limit), isLate: o.goesOn}
 	for {
 		now, err := look(ctx, appID)
 		if err != nil {
@@ -84,8 +84,10 @@ type appCheck struct {
 	app             string
 	timeout         string // from begun to deadline, for a person
 	begun, deadline time.Time
+	isLate          bool // whether the time until deadline can be over, or almost, before the first check
 	isKnown, exists bool
-	err             error // why it is not known whether there is one, or how it ended the last time
+	takes           time.Duration // how long the check can take
+	err             error         // why it is not known whether there is one, or how it ended the last time
 	next            time.Time
 }
 
@@ -119,7 +121,11 @@ func (c *appCheck) find(ctx context.Context) {
 		c.err = fmt.Errorf("cannot read whether the container has a health check: %w", err)
 		return
 	}
-	c.isKnown, c.exists, c.err = true, found[0].Config.Healthcheck.exists(), nil
+	h := found[0].Config.Healthcheck
+	c.isKnown, c.exists, c.err = true, h.exists(), nil
+	if c.exists {
+		c.takes = cmp.Or(h.Timeout, defaultHealthTimeout)
+	}
 }
 
 // until returns until when Podman can take to answer, which is until the app has to be ready.
@@ -145,18 +151,28 @@ func (c *appCheck) whyUnknown() error {
 
 // healthcheck is what Podman says of the health check of an image or of a container.
 type healthcheck struct {
-	Test []string `json:"Test"`
+	Test    []string      `json:"Test"`
+	Timeout time.Duration `json:"Timeout"` // 0 if nobody chose one
 }
+
+// defaultHealthTimeout is how long Podman lets a health check take if nobody chose that.
+const defaultHealthTimeout = 30 * time.Second
 
 // exists reports whether there is a check. It is nil for something that never had one.
 func (h *healthcheck) exists() bool { return h != nil && len(h.Test) > 0 && h.Test[0] != "NONE" }
 
-// passes runs the health check if it is time for it, and reports whether it passed.
+// passes runs the health check if it is time for it, and reports whether it passed. The first
+// one of an app that is late has all the time that it can take, and some for Podman, because
+// there may be no other one.
 //
 // What the check prints counts as a log of the app, and can have its secrets. So nothing
 // that Podman says of it goes anywhere.
 func (c *appCheck) passes(ctx context.Context) bool {
-	now, until := time.Now(), c.until(c.next.IsZero())
+	now, isFirst := time.Now(), c.next.IsZero()
+	until, isOver := c.until(isFirst), !now.Before(c.deadline)
+	if own := now.Add(c.takes + firstCheckTime); c.isLate && isFirst && own.After(until) {
+		until, isOver = own, true
+	}
 	if now.Before(c.next) || !now.Before(until) { // so the one from before is the last one
 		return false
 	}
@@ -164,7 +180,7 @@ func (c *appCheck) passes(ctx context.Context) bool {
 	defer cancel()
 	err := act(limited, nil, "healthcheck", "run", containerName(c.app))
 	c.next, c.err = time.Now().Add(max(checkInterval, time.Since(c.begun)/5)), nil
-	tookTheRest := limited.Err() != nil && now.Before(c.deadline)
+	tookTheRest := limited.Err() != nil && !isOver
 	if err != nil && !tookTheRest && !isOfCheck(err) {
 		c.err = errors.New("cannot run its health check")
 	}

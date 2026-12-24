@@ -1,6 +1,7 @@
 package test
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"slices"
@@ -356,18 +357,18 @@ func TestOperationThatWentOnHasItsTimeAgain(t *testing.T) {
 	}
 }
 
-// createsWhileAway creates the app blog/web, which gets ready while its agent is away. The time
-// that it had for that is then over.
-func (i *interruption) createsWhileAway() (operation string) {
+// createsWhileAway creates the app blog/web, which gets ready while its agent is away. That is
+// for as long as the app had for it, unless away says how long.
+func (i *interruption) createsWhileAway(away time.Duration, args ...string) appOperation {
 	i.t.Helper()
 	i.web.checksAppsWith("exit 1")
-	operation = i.admin.startsApp("--health-cmd", "true").ID
-	i.web.waitForRecord(operation, `"tried"`)
+	started := i.admin.startsApp(append([]string{"--health-cmd", "true"}, args...)...)
+	i.web.waitForRecord(started.ID, `"tried"`)
 	kill(i.agent.cmd)
 	<-i.agent.exited
 	i.web.checksAppsWith("")
-	time.Sleep(3 * time.Second)
-	return operation
+	time.Sleep(cmp.Or(away, 3*time.Second))
+	return started
 }
 
 // The app runs, and a creation that ended would stop it.
@@ -381,13 +382,41 @@ func TestInterruptedCreationGoesOnOncePodmanCanCheckTheApp(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)
-			operation := i.createsWhileAway()
+			started := i.createsWhileAway(0, "--health-timeout", "1s")
 			repair := i.web.breaksPodmanFor(test.commands, test.script)
 
 			i.web.startAgent("agent")
-			i.admin.waitForReason(operation, endsUncompared)
+			i.admin.waitForReason(started.ID, endsUncompared)
 			repair()
-			if o := i.admin.ended(operation); o.Result != "succeeded" {
+			if o := i.admin.ended(started.ID); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			if now := i.admin.appNow(); now.State != "healthy" {
+				t.Errorf("the app is %s, want healthy", now.State)
+			}
+		})
+	}
+}
+
+// The check takes longer than the 5 seconds that Podman has to answer anything else.
+func TestInterruptedCreationWaitsForASlowHealthCheck(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		away time.Duration
+		args []string
+	}{
+		"that can take as long as someone chose":    {0, []string{"--health-timeout", "20s"}},
+		"that can take as long as Podman gives it":  {0, nil},
+		"which begins when the time is almost over": {8 * time.Second, []string{"--ready-timeout", "10s"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			started := i.createsWhileAway(test.away, test.args...)
+			i.web.checksAppsWith("sleep 6")
+
+			i.web.startAgent("agent")
+			if o := i.admin.ended(started.ID); o.Result != "succeeded" {
 				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 			}
 			if now := i.admin.appNow(); now.State != "healthy" {
@@ -406,7 +435,7 @@ func TestInterruptedCreationEndsIfTheHealthCheckRanAndFailed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			i := startsInterruption(t)
-			operation := i.createsWhileAway()
+			operation := i.createsWhileAway(0).ID
 			i.web.breaksPodmanFor(`healthcheck\ run\ *`, script)
 
 			i.web.startAgent("agent")
