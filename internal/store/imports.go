@@ -20,8 +20,8 @@ const projectImporter = `(SELECT operations.part_of FROM operations WHERE operat
 func (c *InstallationChange) StartImport(
 	ctx context.Context, project Project, machine [sha256.Size]byte, images []string, create func(*ProjectChange) error,
 ) (Operation, error) {
-	const start = `INSERT INTO operations (id, part_of, project_id, machine_id, images, action, steps, result, reason, created_at)
-		VALUES (?, ?, ?, (SELECT id FROM machines WHERE fingerprint = ?), ?, ?, '[]', ?, '', unixepoch())`
+	const start = `INSERT INTO operations (id, part_of, project_id, machine_id, images, action, steps, result, reason, unrestored, created_at)
+		VALUES (?, ?, ?, (SELECT id FROM machines WHERE fingerprint = ?), ?, ?, '[]', ?, '', FALSE, unixepoch())`
 	toDownload := map[string]string{}
 	for _, image := range images {
 		toDownload[image] = ""

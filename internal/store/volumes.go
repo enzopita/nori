@@ -307,8 +307,8 @@ func (c *ProjectChange) DeleteVolume(ctx context.Context, volume Volume) (Operat
 		return Operation{}, BusyVolumeError{Volume: volume.Name, Operation: busy.String}
 	}
 	id := newID()
-	if _, err := c.tx.ExecContext(ctx, `INSERT INTO operations (id, volume_id, action, steps, result, reason, created_at)
-		VALUES (?, ?, ?, '[]', ?, '', unixepoch())`, id, volume.ID, app.DeleteVolume, app.Running); err != nil {
+	if _, err := c.tx.ExecContext(ctx, `INSERT INTO operations (id, volume_id, action, steps, result, reason, unrestored, created_at)
+		VALUES (?, ?, ?, '[]', ?, '', FALSE, unixepoch())`, id, volume.ID, app.DeleteVolume, app.Running); err != nil {
 		return Operation{}, err
 	}
 	return c.accept(ctx, id)

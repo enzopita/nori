@@ -92,8 +92,8 @@ type Receivers struct {
 // the version of the one that is given.
 func (c *ProjectChange) ReplaceSecret(ctx context.Context, secret Secret, value app.Hidden, to Receivers) (Operation, error) {
 	whole := newID()
-	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, project_id, secret_id, action, steps, result, reason, created_at)
-		VALUES (?, ?, ?, ?, '[]', ?, '', unixepoch()) ON CONFLICT (secret_id) WHERE ended_at IS NULL DO NOTHING`,
+	started, err := changesRow(ctx, c.tx, `INSERT INTO operations (id, project_id, secret_id, action, steps, result, reason, unrestored, created_at)
+		VALUES (?, ?, ?, ?, '[]', ?, '', FALSE, unixepoch()) ON CONFLICT (secret_id) WHERE ended_at IS NULL DO NOTHING`,
 		whole, c.Project.ID, secret.ID, app.ReplaceSecret, app.Running)
 	if err != nil {
 		return Operation{}, err

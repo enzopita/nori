@@ -95,8 +95,8 @@ func (c *InstallationChange) UnfinishedOperation(ctx context.Context, project Pr
 // these machines. If there is none, the project is removed when it returns, and the
 // operation ended.
 func (c *InstallationChange) RemoveProject(ctx context.Context, project Project, machines []Machine, deletesVolumes bool) (Operation, error) {
-	const start = `INSERT INTO operations (id, part_of, project_id, machine_id, deletes_volumes, action, steps, result, reason, created_at)
-		VALUES (?, ?, ?, (SELECT id FROM machines WHERE fingerprint = ?), ?, ` + removeProject + `, '[]', ?, '', unixepoch())`
+	const start = `INSERT INTO operations (id, part_of, project_id, machine_id, deletes_volumes, action, steps, result, reason, unrestored, created_at)
+		VALUES (?, ?, ?, (SELECT id FROM machines WHERE fingerprint = ?), ?, ` + removeProject + `, '[]', ?, '', FALSE, unixepoch())`
 	whole := newID()
 	if _, err := c.tx.ExecContext(ctx, start, whole, nil, project.ID, nil, deletesVolumes, app.Running); err != nil {
 		return Operation{}, err

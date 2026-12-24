@@ -26,8 +26,8 @@ func TestProjectIsNeverSeenWithoutWhatItHad(t *testing.T) {
 		SELECT 'abcdefgh2345', projects.id, machines.id, 'api', TRUE FROM projects, machines WHERE projects.name = 'blog'`)
 	changeData(t, data, `INSERT INTO volumes (id, project_id, machine_id, name)
 		SELECT 'bcdefgh23456', project_id, machine_id, 'files' FROM apps`)
-	changeData(t, data, `INSERT INTO operations (id, app_id, action, steps, result, reason, created_at)
-		SELECT 'cdefgh234567', id, 'create', '[]', 'running', '', 1 FROM apps`)
+	changeData(t, data, `INSERT INTO operations (id, app_id, action, steps, result, reason, unrestored, created_at)
+		SELECT 'cdefgh234567', id, 'create', '[]', 'running', '', 0, 1 FROM apps`)
 	changeData(t, data, `INSERT INTO operation_secrets (operation_id, secret_id, version)
 		SELECT operations.id, secrets.id, secrets.version FROM operations, secrets`)
 	removeAndBringBack(t, data)
@@ -124,10 +124,10 @@ func TestProjectRemovedInPartIsNeverSeenAsBeingRemoved(t *testing.T) {
 	admin.signIn(s)
 	admin.joinByHand(s, "web") // which has no agent, so it is offline
 	admin.createProject("blog")
-	changeData(t, data, `INSERT INTO operations (id, project_id, action, steps, result, reason, created_at)
-		SELECT 'abcdefgh2345', id, 'remove-project', '[]', 'running', '', 1 FROM projects`)
-	changeData(t, data, `INSERT INTO operations (id, part_of, project_id, machine_id, action, steps, result, reason, created_at, allowed_at)
-		SELECT 'bcdefgh23456', 'abcdefgh2345', projects.id, machines.id, 'remove-project', '[{"step":"deleting","at":1}]', 'running', '', 1, 1 FROM projects, machines`)
+	changeData(t, data, `INSERT INTO operations (id, project_id, action, steps, result, reason, unrestored, created_at)
+		SELECT 'abcdefgh2345', id, 'remove-project', '[]', 'running', '', 0, 1 FROM projects`)
+	changeData(t, data, `INSERT INTO operations (id, part_of, project_id, machine_id, action, steps, result, reason, unrestored, created_at, allowed_at)
+		SELECT 'bcdefgh23456', 'abcdefgh2345', projects.id, machines.id, 'remove-project', '[{"step":"deleting","at":1}]', 'running', '', 0, 1, 1 FROM projects, machines`)
 	changeBackAndForth(t, data, `UPDATE operations SET result = 'abandoned', ended_at = 1`, `UPDATE operations SET result = 'running', ended_at = NULL`)
 
 	for name, path := range map[string]string{"show": "/api/v1/projects/blog", "list": "/api/v1/projects"} {
