@@ -96,9 +96,10 @@ func (a *Apps) downloadFrom(ctx context.Context, from source) (image, error) {
 }
 
 // downloadAttempts is how many times Nori downloads an image, if each time it cannot tell which
-// digest the registry gave. Of downloads of the same image that began together, none needed more
-// than two in 82 of them, with Podman 5.4 and 6.2.
-const downloadAttempts = 3
+// digest the registry gave. With 8 downloads of one image at once, from two registries, 134 of 176
+// needed one attempt, 38 two and 4 three, and one more failed after three, with Podman 5.4 and
+// 6.1. Another attempt asks the registry again, and downloads no layer that the machine has.
+const downloadAttempts = 8
 
 // getImage does what downloadFrom does, but fails if what the machine had of the image
 // already is damaged, because Podman takes that as it is.

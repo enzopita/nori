@@ -174,8 +174,9 @@ func TestRegistryThatGivesNothingByItsDigestIsAskedAFewTimes(t *testing.T) {
 	r := admin.createApp("blog/web", "--image", "nginx:1.29", "--json")
 	checkFailure(t, r, "failed", "the app blog/web was not created",
 		"the registry docker.io gives the image docker.io/library/nginx:1.29, but not by its digest, as "+publicExact)
-	if got := len(web.askedOfRegistries()); got != 6 {
-		t.Errorf("Podman was asked %d times, want 6: %q", got, strings.Join(web.askedOfRegistries(), ", "))
+	const attempts = 8 // each one asks for the tag and for its digest
+	if got := len(web.askedOfRegistries()); got != 2*attempts {
+		t.Errorf("Podman was asked %d times, want %d: %q", got, 2*attempts, strings.Join(web.askedOfRegistries(), ", "))
 	}
 }
 
