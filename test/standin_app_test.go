@@ -441,13 +441,34 @@ func (s systemd) runForApp(command, unit string) error {
 		if _, err := os.Stat(s.state("stops-fail")); err == nil {
 			return fmt.Errorf("Job for %s.service canceled", unit)
 		}
-		return errors.Join(s.removeContainer(unit), s.keepAppState(unit, stoppedApp))
+		return errors.Join(s.removeContainer(unit), s.keepAppState(unit, s.stateOnceStopped(unit)))
 	case "reset-failed":
 		state := s.appState(unit)
+		if state.Active == "failed" {
+			state = stoppedApp
+		}
 		state.Restarts = 0
 		return s.keepAppState(unit, state)
 	}
 	return fmt.Errorf("the stand-in for systemctl does not know %q for an app", command)
+}
+
+// stateOnceStopped is how an app is after systemd stopped it. It failed if it ran and did not
+// end with 0, and that stays until it starts again or someone asks to forget it.
+func (s systemd) stateOnceStopped(unit string) appState {
+	state := s.appState(unit)
+	code, err := os.ReadFile(s.state("stopped-apps-end-with"))
+	if state.Active == "failed" {
+		return state
+	}
+	if err != nil || state.Active != "active" || state.Sub == "exited" {
+		return stoppedApp
+	}
+	exitCode, err := strconv.Atoi(string(code))
+	if err != nil {
+		return stoppedApp
+	}
+	return appState{Active: "failed", Sub: "failed", Restarts: state.Restarts, ExitCode: exitCode}
 }
 
 // showApps prints what the person asks of some units, or of every one that systemd has
@@ -597,6 +618,13 @@ func (c *computer) endsJobWithoutContainer(id string) {
 func (c *computer) endsJobsUnseen() {
 	c.t.Helper()
 	c.makesSystemd("ends-unseen")
+}
+
+// endsStoppedAppsWith gives an exit code to every app that systemd stops from now on. Without
+// this, it is 0. Many programs end with 143, and one that ignores the signal with 137.
+func (c *computer) endsStoppedAppsWith(exitCode int) {
+	c.t.Helper()
+	c.keepsFile("systemd/stopped-apps-end-with", strconv.Itoa(exitCode))
 }
 
 // holdsStarts makes every start of an app wait until the test calls release.

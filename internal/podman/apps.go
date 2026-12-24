@@ -867,13 +867,14 @@ func (o *operation) startOnce(ctx context.Context, of func(*Made) firstAttempt) 
 		}
 		// Only the first attempt failed, or systemd did not say in time how it ended. So what
 		// systemd says of the app decides. If nothing keeps it from starting the app, and it does
-		// not, it never got the order.
+		// not, it never got the order. That it says that the app failed is from the last stop, if
+		// the app did not end with 0 then: it never gives up on an app that it started.
 		slog.Warn("an app did not start at once", "app", o.order.App.ID, "error", err)
 		now, err := look(ctx, o.order.App.ID)
 		if err != nil {
 			return time.Time{}, err
 		}
-		if now.phase == ended && now.isLoaded && !now.failed {
+		if now.phase == ended && now.isLoaded {
 			return time.Time{}, doesNotStart(o.order.App.ID)
 		}
 	}
