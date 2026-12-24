@@ -205,27 +205,14 @@ func (a *gatheredAPI) describeType(described reflect.Type) {
 // register adds an operation to the API, once addOperations runs, with the ways in which
 // it can fail besides the ones that every operation shares. An error of another kind is a
 // failure of the server. The operation describes an answer that is not in JSON.
+//
+// The binary has a copy of this function for each operation, and nearly all of the binary
+// is in memory. So what does not need the types is in gather, which it has only once.
 func register[I, O any](api *gatheredAPI, operation huma.Operation, named []failure, handler func(context.Context, *I) (*O, error)) {
-	body, takesBody := reflect.TypeFor[I]().FieldByName("Body")
-	if takesBody {
-		api.requests = append(api.requests, body.Type)
-	} else {
-		operation.Middlewares = append(operation.Middlewares, refuseBody)
-	}
-	if operation.Method != http.MethodGet && strings.Contains(operation.Path, "{project}/") {
-		named = append(slices.Clone(named), projectReserved, projectPartlyRemoved) // nothing of such a project changes
-	}
-	failures := failuresOf(named, takesBody)
-	api.describe = append(api.describe, func() {
-		if answer, ok := reflect.TypeFor[O]().FieldByName("Body"); ok {
-			api.describeType(answer.Type)
-		}
-		described := describe(failures, api.OpenAPI().Components.Schemas)
-		maps.Copy(described, operation.Responses)
-		operation.Responses = described
-	})
+	gathered := api.gather(operation, named, reflect.TypeFor[I](), reflect.TypeFor[O]())
 	api.add = append(api.add, func() {
-		huma.Register(api.API, operation, func(ctx context.Context, request *I) (*O, error) {
+		failures := gathered.failures // or each handler would keep the whole description in memory
+		huma.Register(api.API, gathered.Operation, func(ctx context.Context, request *I) (*O, error) {
 			response, err := handler(ctx, request)
 			if err != nil {
 				return nil, answerTo(err, failures)
@@ -233,6 +220,36 @@ func register[I, O any](api *gatheredAPI, operation huma.Operation, named []fail
 			return response, nil
 		})
 	})
+}
+
+// gatheredOperation is an operation that waits for addOperations.
+type gatheredOperation struct {
+	huma.Operation
+	failures []failure // every way in which it can fail
+}
+
+// gather keeps what there is to describe about an operation that takes a request and
+// returns a response, and returns the operation as it has to be once that is described.
+func (a *gatheredAPI) gather(operation huma.Operation, named []failure, request, response reflect.Type) *gatheredOperation {
+	body, takesBody := request.FieldByName("Body")
+	if takesBody {
+		a.requests = append(a.requests, body.Type)
+	} else {
+		operation.Middlewares = append(operation.Middlewares, refuseBody)
+	}
+	if operation.Method != http.MethodGet && strings.Contains(operation.Path, "{project}/") {
+		named = append(slices.Clone(named), projectReserved, projectPartlyRemoved) // nothing of such a project changes
+	}
+	gathered := &gatheredOperation{operation, failuresOf(named, takesBody)}
+	a.describe = append(a.describe, func() {
+		if answer, ok := response.FieldByName("Body"); ok {
+			a.describeType(answer.Type)
+		}
+		described := describe(gathered.failures, a.OpenAPI().Components.Schemas)
+		maps.Copy(described, gathered.Responses)
+		gathered.Responses = described
+	})
+	return gathered
 }
 
 // Identity is who the server says is behind an access token.
