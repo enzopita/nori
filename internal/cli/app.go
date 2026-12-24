@@ -2,7 +2,6 @@ package cli
 
 import (
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -401,7 +400,7 @@ of them does not get there, the app stays as it was.
 An app has 2 minutes to become ready, unless it has a --ready-timeout of its own. If
 it does not, the command exits with 7, and the machine goes on starting it. To end
 that, stop the app.
-Ctrl+C stops only the watching: the operation goes on.`, plainly((*client.Change).StartApp))
+Ctrl+C stops only the watching: the operation goes on.`, plainly(app.Start))
 }
 
 func newAppStopCommand() *cobra.Command {
@@ -411,7 +410,7 @@ Its configuration and its revision stay as they are.
 A job stops also while an operation runs it. If that operation did nothing else, it is
 cancelled. Otherwise it ends as if the job had ended with an error.
 
-Ctrl+C stops only the watching: the operation goes on.`, plainly((*client.Change).StopApp))
+Ctrl+C stops only the watching: the operation goes on.`, plainly(app.Stop))
 }
 
 func newAppRestartCommand() *cobra.Command {
@@ -419,7 +418,7 @@ func newAppRestartCommand() *cobra.Command {
 starts. It goes on running while it waits for the apps that it depends on. It ends as
 nori app start does.
 
-Ctrl+C stops only the watching: the operation goes on.`, plainly((*client.Change).RestartApp))
+Ctrl+C stops only the watching: the operation goes on.`, plainly(app.Restart))
 }
 
 func newAppApplyCommand() *cobra.Command {
@@ -428,7 +427,7 @@ current revision again with a new container, and loses what is different on its 
 which nori app show says. Its data stays.
 
 An app that should be stopped stays stopped. Any other one ends as with nori app start.
-Ctrl+C stops only the watching: the operation goes on.`, plainly((*client.Change).ApplyApp))
+Ctrl+C stops only the watching: the operation goes on.`, plainly(app.Apply))
 }
 
 func newAppRunCommand() *cobra.Command {
@@ -437,7 +436,7 @@ an app that was created with --job.
 
 If the job depends on other apps, it first waits for them, and never starts them. If
 the job ends with an error, the command exits with 7. Nori never runs a job by itself.
-Ctrl+C stops only the watching: the job goes on.`, plainly((*client.Change).RunApp))
+Ctrl+C stops only the watching: the job goes on.`, plainly(app.Run))
 }
 
 func newAppRemoveCommand() *cobra.Command {
@@ -527,10 +526,9 @@ func newAppActionCommand(action, short, long string,
 }
 
 // plainly starts an operation that needs to know nothing of the app but its name.
-func plainly(start func(with *client.Change, ctx context.Context, project, name string) (api.Operation, error),
-) func(changeRun, string, string) (api.Operation, error) {
+func plainly(action app.Action) func(changeRun, string, string) (api.Operation, error) {
 	return func(r changeRun, project, name string) (api.Operation, error) {
-		return start(r.change, r.command.Context(), project, name)
+		return r.change.StartOnApp(r.command.Context(), project, name, action)
 	}
 }
 

@@ -18,7 +18,7 @@ import (
 // more of the answer is here already, which can be another line, a part of one, or the end.
 // It goes on until ctx is done, each fails, or the server ends it, and returns why.
 func (c *Client) FollowLogs(ctx context.Context, project, name string, source LogSource, after api.LogPosition, each func(line api.LogLine, more bool) error) error {
-	path, err := pathOfApp(project, name)
+	path, err := pathOf(appPath+"/logs/follow", []segment{api.ProjectName(project), api.AppName(name)})
 	if err != nil {
 		return err
 	}
@@ -28,7 +28,7 @@ func (c *Client) FollowLogs(ctx context.Context, project, name string, source Lo
 	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	response, err := c.open(ctx, stop, path+"/logs/follow?"+parameters.Encode())
+	response, err := c.open(ctx, stop, path+"?"+parameters.Encode())
 	if err != nil {
 		return err
 	}
