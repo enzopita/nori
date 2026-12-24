@@ -175,8 +175,6 @@ func endedOperationOf(o project.EndedOperation) Operation {
 	return described
 }
 
-type operationResponse struct{ Body Operation }
-
 // OperationID is the ID of an operation.
 type OperationID string
 
@@ -188,24 +186,20 @@ func (id OperationID) Check() error { return operationIDRule.check(string(id)) }
 func (OperationID) Schema(huma.Registry) *huma.Schema { return operationIDRule.schema() }
 
 func (r routes) registerOperations() {
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "get-operation",
 		Method:      http.MethodGet,
 		Path:        OperationsPath + "/{operation}",
 		Summary:     "Show how an operation goes, or how it ended",
-	}, []failure{operationNotFound}, func(ctx context.Context, request *struct {
+	}, []failure{operationNotFound}, endedOperationOf, func(ctx context.Context, by access.Identity, request *struct {
 		Operation OperationID `path:"operation" doc:"ID of the operation"`
 	},
-	) (*operationResponse, error) {
-		found, err := r.projects.Operation(ctx, identityFrom(ctx), string(request.Operation))
+	) (project.EndedOperation, error) {
+		found, err := r.projects.Operation(ctx, by, string(request.Operation))
 		if err != nil {
-			return nil, err
+			return project.EndedOperation{}, err
 		}
-		ended, err := r.projects.AsNow(ctx, identityFrom(ctx), found)
-		if err != nil {
-			return nil, err
-		}
-		return &operationResponse{Body: endedOperationOf(ended)}, nil
+		return r.projects.AsNow(ctx, by, found)
 	})
 
 	registerChange(r, huma.Operation{

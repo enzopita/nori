@@ -6,6 +6,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/enzopita/nori/internal/access"
 	"github.com/enzopita/nori/internal/app"
 	"github.com/enzopita/nori/internal/project"
 	"github.com/enzopita/nori/internal/store"
@@ -84,65 +85,49 @@ func differencesOf(found project.Differences) []Difference {
 		})...)
 }
 
+func revisionsOf(found []store.MadeRevision) Revisions {
+	return Revisions{Revisions: each(found, madeRevisionOf)}
+}
+
 func (r routes) registerRevisions() {
 	const path = ProjectsPath + "/{project}/apps/{app}/revisions"
-	type listResponse struct{ Body Revisions }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "list-revisions",
 		Method:      http.MethodGet,
 		Path:        path,
 		Summary:     "List the revisions of an app, without their documents",
-	}, []failure{projectNotFound, appNotFound}, func(ctx context.Context, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		App     AppName     `path:"app" doc:"Name of the app"`
-	},
-	) (*listResponse, error) {
-		found, err := r.projects.Revisions(ctx, identityFrom(ctx), string(request.Project), string(request.App))
-		if err != nil {
-			return nil, err
-		}
-		return &listResponse{Body: Revisions{Revisions: each(found, madeRevisionOf)}}, nil
+	}, []failure{projectNotFound, appNotFound}, revisionsOf, func(ctx context.Context, by access.Identity, request *InApp) ([]store.MadeRevision, error) {
+		return r.projects.Revisions(ctx, by, string(request.Project), string(request.App))
 	})
 
-	type showResponse struct{ Body WholeRevision }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "get-revision",
 		Method:      http.MethodGet,
 		Path:        path + "/{revision}",
 		Summary:     "Show all of a revision",
-	}, []failure{projectNotFound, appNotFound, revisionNotFound}, func(ctx context.Context, request *struct {
-		Project  ProjectName `path:"project" doc:"Name of the project"`
-		App      AppName     `path:"app" doc:"Name of the app"`
-		Revision int64       `path:"revision" minimum:"1" doc:"Number of the revision"`
+	}, []failure{projectNotFound, appNotFound, revisionNotFound}, wholeRevisionOf, func(ctx context.Context, by access.Identity, request *struct {
+		InApp
+		Revision int64 `path:"revision" minimum:"1" doc:"Number of the revision"`
 	},
-	) (*showResponse, error) {
-		found, err := r.projects.Revision(ctx, identityFrom(ctx), string(request.Project), string(request.App), request.Revision)
-		if err != nil {
-			return nil, err
-		}
-		return &showResponse{Body: wholeRevisionOf(found)}, nil
+	) (store.WholeRevision, error) {
+		return r.projects.Revision(ctx, by, string(request.Project), string(request.App), request.Revision)
 	})
 
-	type compareResponse struct{ Body RevisionDifferences }
-	register(r.api, huma.Operation{
+	register(r, huma.Operation{
 		OperationID: "compare-revisions",
 		Method:      http.MethodGet,
 		Path:        path + "/{revision}/differences",
 		Summary:     "Show what is different between two revisions",
 	}, []failure{projectNotFound, appNotFound, revisionNotFound}, func(ctx context.Context, request *struct {
-		Project  ProjectName `path:"project" doc:"Name of the project"`
-		App      AppName     `path:"app" doc:"Name of the app"`
-		Revision int64       `path:"revision" minimum:"1" doc:"Number of the revision that is compared"`
-		From     int64       `query:"from" required:"true" minimum:"1" doc:"Number of the revision to compare from, which can be older or newer"`
+		InApp
+		Revision int64 `path:"revision" minimum:"1" doc:"Number of the revision that is compared"`
+		From     int64 `query:"from" required:"true" minimum:"1" doc:"Number of the revision to compare from, which can be older or newer"`
 	},
-	) (*compareResponse, error) {
+	) (RevisionDifferences, error) {
 		found, err := r.projects.CompareRevisions(ctx, identityFrom(ctx), string(request.Project), string(request.App), request.From, request.Revision)
 		if err != nil {
-			return nil, err
+			return RevisionDifferences{}, err
 		}
-		return &compareResponse{Body: RevisionDifferences{
-			From: request.From, To: request.Revision,
-			Differences: differencesOf(found),
-		}}, nil
+		return RevisionDifferences{From: request.From, To: request.Revision, Differences: differencesOf(found)}, nil
 	})
 }

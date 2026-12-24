@@ -51,10 +51,14 @@ var (
 var errTooSlow = errors.New("the lines of the log were not read for too long. The machine still has them: read the log again")
 
 func (r routes) registerFollowLogs() {
+	type request struct {
+		LogSource
+		After LogPosition `query:"after" doc:"Begin with what comes after this position, which is the newest of the lines that were read before. Without it, begin with what the app writes from now on"`
+	}
 	type response struct{ Body func(huma.Context) }
 	failures := append([]failure{tooManyFollowers, callerTooSlow, serverStopping}, logFailures...)
 	record := r.api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[LogRecord](), true, "LogRecord")
-	register(r.api, huma.Operation{
+	add(r, huma.Operation{
 		OperationID: "follow-logs",
 		Method:      http.MethodGet,
 		Path:        ProjectsPath + "/{project}/apps/{app}/logs/follow",
@@ -65,11 +69,7 @@ func (r routes) registerFollowLogs() {
 			Description: "Lines of the log",
 			Content:     map[string]*huma.MediaType{recordsType: {Schema: record}},
 		}},
-	}, failures, func(ctx context.Context, request *struct {
-		LogSource
-		After LogPosition `query:"after" doc:"Begin with what comes after this position, which is the newest of the lines that were read before. Without it, begin with what the app writes from now on"`
-	},
-	) (*response, error) {
+	}, failures, func(ctx context.Context, request *request) (*response, error) {
 		if err := request.check(); err != nil {
 			return nil, err
 		}

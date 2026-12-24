@@ -18,13 +18,12 @@ type CertificateAuthority struct {
 // nori does, because an impostor would answer with a certificate authority of its
 // own.
 func (r routes) registerCertificateAuthority() {
-	type response struct{ Body CertificateAuthority }
-	register(r.api, huma.Operation{
+	register(r, huma.Operation{
 		OperationID: "get-certificate-authority",
 		Method:      http.MethodGet,
 		Path:        CertificateAuthorityPath,
 		Summary:     "Show the certificate authority of the server, with which other tools can verify it",
-	}, nil, func(context.Context, *struct{}) (*response, error) {
-		return &response{Body: CertificateAuthority{Fingerprint: r.authority.Fingerprint().String(), Certificates: r.authority.PEM()}}, nil
+	}, nil, func(context.Context, *struct{}) (CertificateAuthority, error) {
+		return CertificateAuthority{Fingerprint: r.authority.Fingerprint().String(), Certificates: r.authority.PEM()}, nil
 	})
 }

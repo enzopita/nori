@@ -91,22 +91,14 @@ func projectContentsOf(c project.Contents) ProjectContents {
 }
 
 func (r routes) registerProjectRemoval() {
-	type contentsResponse struct{ Body ProjectContents }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "get-project-contents",
 		Method:      http.MethodGet,
 		Path:        ProjectsPath + "/{project}/contents",
 		Summary:     "Show all that removing a project deletes",
 		Description: "It needs what removing the project needs.",
-	}, []failure{permissionDenied, projectNotFound}, func(ctx context.Context, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-	},
-	) (*contentsResponse, error) {
-		found, err := r.projects.ContentsOf(ctx, identityFrom(ctx), string(request.Project))
-		if err != nil {
-			return nil, err
-		}
-		return &contentsResponse{Body: projectContentsOf(found)}, nil
+	}, []failure{permissionDenied, projectNotFound}, projectContentsOf, func(ctx context.Context, by access.Identity, request *InProject) (project.Contents, error) {
+		return r.projects.ContentsOf(ctx, by, string(request.Project))
 	})
 
 	registerChange(r, huma.Operation{
@@ -118,7 +110,7 @@ func (r routes) registerProjectRemoval() {
 			"If one does not succeed, the project stays with what is left of it, and removing it again goes on from there.",
 		DefaultStatus: http.StatusAccepted,
 	}, []failure{permissionDenied, projectNotFound, projectChanged, volumesNotConfirmed, operationRunning, machineOffline}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
-		Project       ProjectName  `path:"project" doc:"Name of the project"`
+		InProject
 		Seen          SeenContents `query:"seen" required:"true" doc:"What the contents of the project had in seen when the removal was confirmed. If the project has something else now, nothing is removed"`
 		DeleteVolumes bool         `query:"delete_volumes" doc:"Whether it was confirmed that the volumes of the project are deleted, with all their data. Without it, a project that has volumes is not removed"`
 	},

@@ -185,8 +185,7 @@ func (r routes) registerImports() {
 		defer giveBack.Reset(giveBackAfter)
 		next(ctx)
 	}}
-	type planResponse struct{ Body ImportPlan }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID:   "plan-import",
 		Method:        http.MethodPost,
 		Path:          ImportPlansPath,
@@ -195,16 +194,12 @@ func (r routes) registerImports() {
 		DefaultStatus: http.StatusOK,
 		MaxBodyBytes:  maxImport,
 		Middlewares:   middlewares,
-	}, []failure{permissionDenied, machineNotFound, machineRequired, machineOffline}, func(ctx context.Context, request *struct{ Body ImportSource }) (*planResponse, error) {
+	}, []failure{permissionDenied, machineNotFound, machineRequired, machineOffline}, importPlanOf, func(ctx context.Context, by access.Identity, request *struct{ Body ImportSource }) (project.ImportPlan, error) {
 		wanted, err := importOf(request.Body)
 		if err != nil {
-			return nil, err
+			return project.ImportPlan{}, err
 		}
-		plan, err := r.projects.PlanImport(ctx, identityFrom(ctx), wanted)
-		if err != nil {
-			return nil, err
-		}
-		return &planResponse{Body: importPlanOf(plan)}, nil
+		return r.projects.PlanImport(ctx, by, wanted)
 	})
 
 	registerChange(r, huma.Operation{

@@ -56,36 +56,30 @@ type Projects struct {
 	Projects []Project `json:"projects" doc:"Projects, by name"`
 }
 
+func projectsOf(found []project.Project) Projects { return Projects{Projects: each(found, projectOf)} }
+
+// InProject is what the path of whatever a project has says.
+type InProject struct {
+	Project ProjectName `path:"project" doc:"Name of the project"`
+}
+
 func (r routes) registerProjects() {
-	type listResponse struct{ Body Projects }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "list-projects",
 		Method:      http.MethodGet,
 		Path:        ProjectsPath,
 		Summary:     "List the projects that the access token covers, with their apps and machines",
-	}, nil, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
-		projects, err := r.projects.Projects(ctx, identityFrom(ctx))
-		if err != nil {
-			return nil, err
-		}
-		return &listResponse{Body: Projects{Projects: each(projects, projectOf)}}, nil
+	}, nil, projectsOf, func(ctx context.Context, by access.Identity, _ *struct{}) ([]project.Project, error) {
+		return r.projects.Projects(ctx, by)
 	})
 
-	type showResponse struct{ Body Project }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "get-project",
 		Method:      http.MethodGet,
 		Path:        ProjectsPath + "/{project}",
 		Summary:     "Show a project, with its apps and machines",
-	}, []failure{projectNotFound}, func(ctx context.Context, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-	},
-	) (*showResponse, error) {
-		found, err := r.projects.Project(ctx, identityFrom(ctx), string(request.Project))
-		if err != nil {
-			return nil, err
-		}
-		return &showResponse{Body: projectOf(found)}, nil
+	}, []failure{projectNotFound}, projectOf, func(ctx context.Context, by access.Identity, request *InProject) (project.Project, error) {
+		return r.projects.Project(ctx, by, string(request.Project))
 	})
 
 	registerChange(r, huma.Operation{

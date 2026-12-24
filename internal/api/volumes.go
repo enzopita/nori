@@ -92,37 +92,29 @@ func operationVolumeOf(v store.PlacedVolume) OperationVolume {
 	return OperationVolume{AppVolume: appVolumeOf(v), Created: v.Created}
 }
 
+func volumesOf(found []project.Volume) Volumes { return Volumes{Volumes: each(found, volumeOf)} }
+
 func (r routes) registerVolumes() {
-	type listResponse struct{ Body Volumes }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "list-volumes",
 		Method:      http.MethodGet,
 		Path:        VolumesPath,
 		Summary:     "List the volumes of every project that the access token covers, with the apps that use them",
-	}, nil, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
-		volumes, err := r.projects.Volumes(ctx, identityFrom(ctx))
-		if err != nil {
-			return nil, err
-		}
-		return &listResponse{Body: Volumes{Volumes: each(volumes, volumeOf)}}, nil
+	}, nil, volumesOf, func(ctx context.Context, by access.Identity, _ *struct{}) ([]project.Volume, error) {
+		return r.projects.Volumes(ctx, by)
 	})
 
-	type response struct{ Body Volume }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "get-volume",
 		Method:      http.MethodGet,
 		Path:        ProjectsPath + "/{project}/volumes/{volume}",
 		Summary:     "Show a volume, with the apps that use it",
-	}, []failure{projectNotFound, volumeNotFound}, func(ctx context.Context, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		Volume  VolumeName  `path:"volume" doc:"Name of the volume"`
+	}, []failure{projectNotFound, volumeNotFound}, volumeOf, func(ctx context.Context, by access.Identity, request *struct {
+		InProject
+		Volume VolumeName `path:"volume" doc:"Name of the volume"`
 	},
-	) (*response, error) {
-		found, err := r.projects.Volume(ctx, identityFrom(ctx), string(request.Project), string(request.Volume))
-		if err != nil {
-			return nil, err
-		}
-		return &response{Body: volumeOf(found)}, nil
+	) (project.Volume, error) {
+		return r.projects.Volume(ctx, by, string(request.Project), string(request.Volume))
 	})
 
 	registerChange(r, huma.Operation{
@@ -133,9 +125,9 @@ func (r routes) registerVolumes() {
 		Description:   "Nothing brings the data back. A volume that an app uses is not deleted, also if the app is stopped or being created. The name is then free for another volume.",
 		DefaultStatus: http.StatusAccepted,
 	}, []failure{permissionDenied, projectNotFound, volumeNotFound, volumeChanged, volumeInUse, operationRunning, machineOffline}, operationOf, func(ctx context.Context, by access.Identity, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		Volume  VolumeName  `path:"volume" doc:"Name of the volume"`
-		ID      VolumeID    `query:"id" required:"true" doc:"ID of the volume that was confirmed. If another volume has the name now, nothing is deleted"`
+		InProject
+		Volume VolumeName `path:"volume" doc:"Name of the volume"`
+		ID     VolumeID   `query:"id" required:"true" doc:"ID of the volume that was confirmed. If another volume has the name now, nothing is deleted"`
 	},
 	) (project.Operation, error) {
 		return r.projects.DeleteVolume(ctx, by, string(request.Project), string(request.Volume), string(request.ID))

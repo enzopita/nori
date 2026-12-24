@@ -65,19 +65,18 @@ type AccessTokens struct {
 	AccessTokens []AccessToken `json:"access_tokens" doc:"Access tokens, by name"`
 }
 
+func accessTokensOf(found []access.Token) AccessTokens {
+	return AccessTokens{AccessTokens: each(found, accessTokenOf)}
+}
+
 func (r routes) registerAccessTokens() {
-	type listResponse struct{ Body AccessTokens }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "list-access-tokens",
 		Method:      http.MethodGet,
 		Path:        AccessTokensPath,
 		Summary:     "List the access tokens, without the tokens themselves",
-	}, []failure{permissionDenied}, func(ctx context.Context, _ *struct{}) (*listResponse, error) {
-		tokens, err := r.control.Tokens(ctx, identityFrom(ctx))
-		if err != nil {
-			return nil, err
-		}
-		return &listResponse{Body: AccessTokens{AccessTokens: each(tokens, accessTokenOf)}}, nil
+	}, []failure{permissionDenied}, accessTokensOf, func(ctx context.Context, by access.Identity, _ *struct{}) ([]access.Token, error) {
+		return r.control.Tokens(ctx, by)
 	})
 
 	created := func(token access.NewToken) CreatedAccessToken {

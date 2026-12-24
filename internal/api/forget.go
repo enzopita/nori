@@ -59,26 +59,25 @@ func machineVolumeOf(v store.Volume) MachineVolume {
 
 func operationIDOf(id string) OperationID { return OperationID(id) }
 
+func machineContentsOf(found project.MachineContents) MachineContents {
+	return MachineContents{
+		Apps: each(found.Apps, machineAppOf), Volumes: each(found.Volumes, machineVolumeOf), Operations: each(found.Operations(), operationIDOf),
+		Online: found.Online, Seen: SeenContents(found.Seen()),
+	}
+}
+
 func (r routes) registerForgetting() {
-	type contentsResponse struct{ Body MachineContents }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "get-machine-contents",
 		Method:      http.MethodGet,
 		Path:        MachinesPath + "/{name}/contents",
 		Summary:     "Show what projects have on a machine",
 		Description: "It needs what forgetting the machine needs.",
-	}, []failure{permissionDenied, machineNotFound}, func(ctx context.Context, request *struct {
+	}, []failure{permissionDenied, machineNotFound}, machineContentsOf, func(ctx context.Context, by access.Identity, request *struct {
 		Name MachineName `path:"name" doc:"Name of the machine"`
 	},
-	) (*contentsResponse, error) {
-		found, err := r.projects.ContentsOfMachine(ctx, identityFrom(ctx), string(request.Name))
-		if err != nil {
-			return nil, err
-		}
-		return &contentsResponse{Body: MachineContents{
-			Apps: each(found.Apps, machineAppOf), Volumes: each(found.Volumes, machineVolumeOf), Operations: each(found.Operations(), operationIDOf),
-			Online: found.Online, Seen: SeenContents(found.Seen()),
-		}}, nil
+	) (project.MachineContents, error) {
+		return r.projects.ContentsOfMachine(ctx, by, string(request.Name))
 	})
 
 	forgotten := func(left project.MachineContents) ForgottenMachine {

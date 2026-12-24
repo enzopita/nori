@@ -84,24 +84,20 @@ type RegistryCredentials struct {
 	RegistryCredentials []RegistryCredential `json:"registry_credentials" doc:"Registry credentials, by registry"`
 }
 
+func registryCredentialsOf(found []project.RegistryCredential) RegistryCredentials {
+	return RegistryCredentials{RegistryCredentials: each(found, registryCredentialOf)}
+}
+
 func (r routes) registerRegistryCredentials() {
 	const path = ProjectsPath + "/{project}/registry-credentials"
 
-	type listResponse struct{ Body RegistryCredentials }
-	register(r.api, huma.Operation{
+	registerRead(r, huma.Operation{
 		OperationID: "list-registry-credentials",
 		Method:      http.MethodGet,
 		Path:        path,
 		Summary:     "List the registry credentials of a project, without their passwords",
-	}, []failure{permissionDenied, projectNotFound}, func(ctx context.Context, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-	},
-	) (*listResponse, error) {
-		found, err := r.projects.RegistryCredentials(ctx, identityFrom(ctx), string(request.Project))
-		if err != nil {
-			return nil, err
-		}
-		return &listResponse{Body: RegistryCredentials{RegistryCredentials: each(found, registryCredentialOf)}}, nil
+	}, []failure{permissionDenied, projectNotFound}, registryCredentialsOf, func(ctx context.Context, by access.Identity, request *InProject) ([]project.RegistryCredential, error) {
+		return r.projects.RegistryCredentials(ctx, by, string(request.Project))
 	})
 
 	registerChange(r, huma.Operation{
@@ -112,8 +108,8 @@ func (r routes) registerRegistryCredentials() {
 		Description:   "The server does not ask the registry whether the credential works. Each app that needs it does.",
 		DefaultStatus: http.StatusCreated,
 	}, []failure{permissionDenied, projectNotFound, registryCredentialExists}, registryCredentialOf, func(ctx context.Context, by access.Identity, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		Body    NewRegistryCredential
+		InProject
+		Body NewRegistryCredential
 	},
 	) (project.RegistryCredential, error) {
 		if err := InvalidField("body.registry", request.Body.Registry.Check()); err != nil {
@@ -129,7 +125,7 @@ func (r routes) registerRegistryCredentials() {
 		Summary:     "Replace the credential of a project for a registry",
 		Description: "The apps that run go on as they are. The next download uses the new credential.",
 	}, []failure{permissionDenied, projectNotFound, registryCredentialNotFound}, registryCredentialOf, func(ctx context.Context, by access.Identity, request *struct {
-		Project  ProjectName  `path:"project" doc:"Name of the project"`
+		InProject
 		Registry RegistryName `path:"registry" doc:"Registry that the credential is for"`
 		Body     RegistryCredentialReplacement
 	},
@@ -148,7 +144,7 @@ func (r routes) registerRegistryCredentials() {
 		Summary:     "Delete the credential of a project for a registry",
 		Description: "The apps that run go on as they are, and also start again without it.",
 	}, []failure{permissionDenied, projectNotFound, registryCredentialNotFound}, func(ctx context.Context, by access.Identity, request *struct {
-		Project  ProjectName  `path:"project" doc:"Name of the project"`
+		InProject
 		Registry RegistryName `path:"registry" doc:"Registry that the credential is for"`
 	},
 	) error {

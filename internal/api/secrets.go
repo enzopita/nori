@@ -107,39 +107,34 @@ type Secrets struct {
 func (r routes) registerSecrets() {
 	const path = ProjectsPath + "/{project}/secrets"
 
-	type listResponse struct{ Body Secrets }
-	register(r.api, huma.Operation{
+	register(r, huma.Operation{
 		OperationID: "list-secrets",
 		Method:      http.MethodGet,
 		Path:        path,
 		Summary:     "List the secrets of a project, without their values",
-	}, []failure{projectNotFound}, func(ctx context.Context, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-	},
-	) (*listResponse, error) {
+	}, []failure{projectNotFound}, func(ctx context.Context, request *InProject) (Secrets, error) {
 		found, err := r.projects.Secrets(ctx, identityFrom(ctx), string(request.Project))
 		if err != nil {
-			return nil, err
+			return Secrets{}, err
 		}
-		return &listResponse{Body: Secrets{Secrets: each(found, func(s project.Secret) Secret { return secretOf(request.Project, s) })}}, nil
+		return Secrets{Secrets: each(found, func(s project.Secret) Secret { return secretOf(request.Project, s) })}, nil
 	})
 
-	type showResponse struct{ Body Secret }
-	register(r.api, huma.Operation{
+	register(r, huma.Operation{
 		OperationID: "get-secret",
 		Method:      http.MethodGet,
 		Path:        path + "/{secret}",
 		Summary:     "Show a secret, without its value",
 	}, []failure{projectNotFound, secretNotFound}, func(ctx context.Context, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		Secret  SecretName  `path:"secret" doc:"Name of the secret"`
+		InProject
+		Secret SecretName `path:"secret" doc:"Name of the secret"`
 	},
-	) (*showResponse, error) {
+	) (Secret, error) {
 		found, err := r.projects.Secret(ctx, identityFrom(ctx), string(request.Project), string(request.Secret))
 		if err != nil {
-			return nil, err
+			return Secret{}, err
 		}
-		return &showResponse{Body: secretOf(request.Project, found)}, nil
+		return secretOf(request.Project, found), nil
 	})
 
 	registerChange(r, huma.Operation{
@@ -151,8 +146,8 @@ func (r routes) registerSecrets() {
 		DefaultStatus: http.StatusCreated,
 		MaxBodyBytes:  newSecretMaxBody,
 	}, []failure{permissionDenied, projectNotFound, secretNameTaken}, createdSecretOf, func(ctx context.Context, by access.Identity, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		Body    NewSecret
+		InProject
+		Body NewSecret
 	},
 	) (project.NewSecret, error) {
 		value, err := newValue(request.Body.Value, request.Body.Generate, request.Body.Show)
@@ -176,9 +171,9 @@ func (r routes) registerSecrets() {
 		Summary:     "Delete a secret that no app uses",
 		Description: "Another secret can then have the name. It is another one also for the revisions that used this one.",
 	}, []failure{permissionDenied, projectNotFound, secretNotFound, secretInUse, secretChanged}, func(ctx context.Context, by access.Identity, request *struct {
-		Project ProjectName `path:"project" doc:"Name of the project"`
-		Secret  SecretName  `path:"secret" doc:"Name of the secret"`
-		ID      SecretID    `query:"id" required:"true" doc:"ID of the secret that was confirmed. If another secret has the name now, nothing is deleted"`
+		InProject
+		Secret SecretName `path:"secret" doc:"Name of the secret"`
+		ID     SecretID   `query:"id" required:"true" doc:"ID of the secret that was confirmed. If another secret has the name now, nothing is deleted"`
 	},
 	) error {
 		return r.projects.DeleteSecret(ctx, by, string(request.Project), string(request.Secret), string(request.ID))

@@ -50,7 +50,6 @@ func registerChange[I, D, B any](
 	r routes, operation huma.Operation, named []failure, answer func(D) B,
 	do func(ctx context.Context, by access.Identity, request *I) (D, error),
 ) {
-	type response struct{ Body B }
 	keep := func(result any) ([]byte, error) {
 		changed, ok := result.(D)
 		if !ok {
@@ -58,23 +57,19 @@ func registerChange[I, D, B any](
 		}
 		return keptAnswer(answer(changed))
 	}
-	register(r.api, takesKey(r.api, operation), append(named, requestKeyReused), func(ctx context.Context, request *I) (*response, error) {
+	register(r, r.takesKey(operation), append(named, requestKeyReused), func(ctx context.Context, request *I) (nothing B, err error) {
 		by, err := asking(ctx, operation.OperationID, request, keep)
 		if err != nil {
-			return nil, err
+			return nothing, err
 		}
 		changed, err := do(ctx, by, request)
 		if repeated, ok := errors.AsType[access.RepeatedError](err); ok {
-			first, err := firstAnswer[B](repeated.Used)
-			if err != nil {
-				return nil, err
-			}
-			return &response{Body: first}, nil
+			return firstAnswer[B](repeated.Used)
 		}
 		if err != nil {
-			return nil, err
+			return nothing, err
 		}
-		return &response{Body: answer(changed)}, nil
+		return answer(changed), nil
 	})
 }
 
@@ -111,7 +106,7 @@ func registerChangeWithoutAnswer[I any](
 	do func(ctx context.Context, by access.Identity, request *I) error,
 ) {
 	keep := func(any) ([]byte, error) { return nil, nil }
-	register(r.api, takesKey(r.api, operation), append(named, requestKeyReused), func(ctx context.Context, request *I) (*struct{}, error) {
+	add(r, r.takesKey(operation), append(named, requestKeyReused), func(ctx context.Context, request *I) (*struct{}, error) {
 		by, err := asking(ctx, operation.OperationID, request, keep)
 		if err != nil {
 			return nil, err
@@ -150,8 +145,8 @@ type requestKey struct {
 }
 
 // takesKey makes an operation read the key of its requests, and say that it does.
-func takesKey(api *gatheredAPI, operation huma.Operation) huma.Operation {
-	registry := api.OpenAPI().Components.Schemas
+func (r routes) takesKey(operation huma.Operation) huma.Operation {
+	registry := r.api.OpenAPI().Components.Schemas
 	operation.Parameters = append(slices.Clone(operation.Parameters), &huma.Param{
 		Name: RequestKeyHeader, In: "header", Schema: huma.SchemaFromType(registry, reflect.TypeFor[RequestKey]()),
 		Description: "Text that no other request of the access token has, chosen by the caller. For 7 days, the same request with the same key changes nothing again, and gets the answer of the first one, without what is shown only once",
@@ -224,8 +219,7 @@ type UsedRequestKey struct {
 }
 
 func (r routes) registerRequestKeys() {
-	type response struct{ Body UsedRequestKey }
-	register(r.api, huma.Operation{
+	register(r, huma.Operation{
 		OperationID: "get-request-key",
 		Method:      http.MethodGet,
 		Path:        RequestKeysPath + "/{key}",
@@ -235,27 +229,27 @@ func (r routes) registerRequestKeys() {
 		Key    RequestKey    `path:"key" doc:"Key of the request"`
 		Intent RequestIntent `header:"Request-Intent" doc:"What stands for what the caller wants now. If it is not what the request had, the key is refused"`
 	},
-	) (*response, error) {
+	) (UsedRequestKey, error) {
 		var intent []byte
 		if request.Intent != "" {
 			intent = []byte(request.Intent)
 		}
 		used, err := r.control.RequestKey(ctx, identityFrom(ctx), string(request.Key), intent)
 		if err != nil {
-			return nil, err
+			return UsedRequestKey{}, err
 		}
 		if used.Document != nil { // only the answer about an operation misses a part
 			first, err := firstAnswer[Operation](used)
 			if err != nil {
-				return nil, err
+				return UsedRequestKey{}, err
 			}
 			if used.Answer, err = json.Marshal(first); err != nil { //nolint:gosec // G117: the field has the name of a secret
-				return nil, err
+				return UsedRequestKey{}, err
 			}
 		}
-		return &response{Body: UsedRequestKey{
+		return UsedRequestKey{
 			RequestKey: request.Key, Action: used.Action, Target: used.Target, Operation: used.Operation, Answer: used.Answer,
 			UsedAt: used.At, ExpiresAt: used.At.Add(access.RequestKeyLifetime),
-		}}, nil
+		}, nil
 	})
 }

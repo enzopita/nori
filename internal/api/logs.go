@@ -70,8 +70,7 @@ type Logs struct {
 
 // LogSource is what a request for a log says of whose log it is.
 type LogSource struct {
-	Project   ProjectName `path:"project" doc:"Name of the project"`
-	App       AppName     `path:"app" doc:"Name of the app"`
+	InApp
 	Revision  int64       `query:"revision" minimum:"1" doc:"Show only what the app wrote with this revision. For a job, that is each time that it ran with it, up to the last 1000"`
 	Operation OperationID `query:"operation" doc:"Show only what the app wrote with the configuration that this operation gave to it, also if the operation failed. For a job, show only what it wrote when this operation ran it"`
 }
@@ -99,8 +98,7 @@ func (s LogSource) source() project.LogSource {
 var logFailures = []failure{projectNotFound, appNotFound, revisionNotFound, operationNotFound, machineOffline, logsUnreadable}
 
 func (r routes) registerLogs() {
-	type response struct{ Body Logs }
-	register(r.api, huma.Operation{
+	register(r, huma.Operation{
 		OperationID: "read-logs",
 		Method:      http.MethodGet,
 		Path:        ProjectsPath + "/{project}/apps/{app}/logs",
@@ -112,20 +110,20 @@ func (r routes) registerLogs() {
 		Since  time.Time   `query:"since" doc:"Show no line that is older"`
 		Before LogPosition `query:"before" doc:"Show only what comes before this position, which is the older of another answer"`
 	},
-	) (*response, error) {
+	) (Logs, error) {
 		if err := request.check(); err != nil {
-			return nil, err
+			return Logs{}, err
 		}
 		if err := request.Before.check("query.before"); err != nil {
-			return nil, err
+			return Logs{}, err
 		}
 		found, err := r.projects.Logs(ctx, identityFrom(ctx), string(request.Project), string(request.App), project.LogQuery{
 			LogSource: request.source(),
 			Since:     request.Since, Before: app.LogPosition(request.Before), Lines: request.Lines,
 		})
 		if err != nil {
-			return nil, request.refused(err)
+			return Logs{}, request.refused(err)
 		}
-		return &response{Body: Logs{Lines: each(found.Lines, logLineOf), Older: LogPosition(found.Older), Newest: LogPosition(found.Newest)}}, nil
+		return Logs{Lines: each(found.Lines, logLineOf), Older: LogPosition(found.Older), Newest: LogPosition(found.Newest)}, nil
 	})
 }

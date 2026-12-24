@@ -101,8 +101,7 @@ type AuditLog struct {
 
 // registerAuditLog offers the audit log only to be read.
 func (r routes) registerAuditLog() {
-	type listResponse struct{ Body AuditLog }
-	register(r.api, huma.Operation{
+	register(r, huma.Operation{
 		OperationID: "list-audit-log",
 		Method:      http.MethodGet,
 		Path:        AuditLogPath,
@@ -111,19 +110,19 @@ func (r routes) registerAuditLog() {
 		Limit  int   `query:"limit" minimum:"1" maximum:"1000" default:"100" doc:"How many entries to list"`
 		Before int64 `query:"before" minimum:"1" doc:"Lists the entries right before those of another answer, which has this number as older. Without it, the newest are listed"`
 	},
-	) (*listResponse, error) {
+	) (AuditLog, error) {
 		page, err := r.control.AuditLog(ctx, identityFrom(ctx), request.Before, request.Limit)
 		if err != nil {
-			return nil, err
+			return AuditLog{}, err
 		}
 		log := AuditLog{Entries: []AuditEntry{}, Older: page.Older} // an empty list is [] in JSON, not null
 		for i := range page.Entries {
 			entry, err := auditEntryOf(page.Entries[i])
 			if err != nil {
-				return nil, err
+				return AuditLog{}, err
 			}
 			log.Entries = append(log.Entries, entry)
 		}
-		return &listResponse{Body: log}, nil
+		return log, nil
 	})
 }
