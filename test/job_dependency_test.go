@@ -91,10 +91,7 @@ func TestAppWaitsUntilAJobEndedWell(t *testing.T) {
 				t.Error("the app started before the job ended")
 			}
 			n.machine().endsJob(n.job.ID, 0)
-			o := n.admin.ended(started.ID)
-			if o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			o := n.admin.checkEnds(started.ID, "succeeded")
 			if !slices.Equal(o.steps(), steps) {
 				t.Errorf("the steps are %q, want %q", o.steps(), steps)
 			}
@@ -166,9 +163,7 @@ func TestJobThatRunsWhileAnAppDownloadsCounts(t *testing.T) {
 			n.admin.waitForStep(started.ID, "downloading")
 			n.ranJob(test.meanwhile)
 			release()
-			if o := n.admin.ended(started.ID); o.Result != test.result {
-				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
-			}
+			n.admin.checkEnds(started.ID, test.result)
 		})
 	}
 }
@@ -184,9 +179,7 @@ func TestJobThatRanLongAgoCounts(t *testing.T) {
 	if err := os.RemoveAll(forgotten); err != nil {
 		t.Fatal(err)
 	}
-	if o := n.admin.ended(n.begins("restart").ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	n.admin.checkEnds(n.begins("restart").ID, "succeeded")
 }
 
 func TestAppWaitsForAJobForAsLongAsItTakes(t *testing.T) {
@@ -200,9 +193,7 @@ func TestAppWaitsForAJobForAsLongAsItTakes(t *testing.T) {
 		t.Errorf("after the time that any other app has, the operation has %s (%s), want running", o.Result, o.Reason)
 	}
 	n.machine().endsJob(n.job.ID, 0)
-	if o := n.admin.ended(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	n.admin.checkEnds(started.ID, "succeeded")
 }
 
 func TestSystemdNeverStartsAJobForAnApp(t *testing.T) {
@@ -231,10 +222,7 @@ func TestJobWaitsForTheAppsThatItNeeds(t *testing.T) {
 		t.Errorf("the job had %d containers before the app that it needs was healthy, want 1", got)
 	}
 	web.checksAppsWith("true")
-	o := admin.ended(started.ID)
-	if o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	o := admin.checkEnds(started.ID, "succeeded")
 	if want := []string{"waiting", "starting", "running"}; !slices.Equal(o.steps(), want) {
 		t.Errorf("the steps are %q, want %q", o.steps(), want)
 	}

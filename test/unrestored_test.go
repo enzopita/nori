@@ -54,10 +54,7 @@ func TestAppThatCannotGoBackShowsWhatIsDifferent(t *testing.T) {
 			repair := test.breaks(web)
 			release()
 
-			o := admin.ended(operation)
-			if o.Result != "failed" {
-				t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-			}
+			o := admin.checkEnds(operation, "failed")
 			if want := "Going back did not work either"; !strings.Contains(o.Reason, want) {
 				t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 			}
@@ -104,10 +101,7 @@ func TestJobThatCannotGetItsUnitBackKeepsWhatItNeeds(t *testing.T) {
 			repair := s.machine().keepsUnitsAsTheyAre()
 			reads()
 
-			o := s.admin.ended(started.ID)
-			if o.Result != "failed" {
-				t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-			}
+			o := s.admin.checkEnds(started.ID, "failed")
 			if !strings.Contains(o.Reason, endsUnclean) {
 				t.Errorf("the reason is %q, want it to say %q", o.Reason, endsUnclean)
 			}

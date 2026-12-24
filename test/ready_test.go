@@ -17,10 +17,7 @@ func TestAppCanHaveMoreTimeToBecomeReady(t *testing.T) {
 	// The 3 seconds have room for 7 checks.
 	waitUntil(t, "nori checks the app for more than 3 seconds", func() bool { return web.checks() > 8 })
 	web.checksAppsWith("")
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	if o := admin.operation(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	admin.checkEnds(started.ID, "succeeded")
 	if shown := admin.nori("", "app", "show", "blog/web").stdout; !strings.Contains(shown, "\nReady within: 1m\n") {
 		t.Errorf("app show printed\n%s\nwant it to have the time of the app", shown)
 	}
@@ -82,7 +79,7 @@ func TestTimeToBecomeReadyNeverStartsOver(t *testing.T) {
 			}
 
 			i.web.startAgent("agent")
-			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
+			i.admin.ended(started.ID)
 			if o := i.admin.operation(started.ID); !strings.Contains(o.Reason, "its health check did not pass within 3s") {
 				t.Errorf("the operation has %s (%s), want it to say that the time passed", o.Result, o.Reason)
 			}
@@ -134,10 +131,7 @@ func TestTimeToBecomeReadyGoesOnAfterAnInterruptionOfTheFirstStart(t *testing.T)
 				}
 				i.web.checksAppsWith(check)
 				i.web.startAgent("agent")
-				o := i.admin.ended(started.ID)
-				if o.Result != want {
-					t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, want)
-				}
+				o := i.admin.checkEnds(started.ID, want)
 				if want := "within 1m"; !strings.Contains(o.Reason, want) {
 					t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 				}
@@ -194,10 +188,7 @@ echo >>"$HOME/checks-of-before"
 			}
 
 			i.web.startAgent("agent")
-			o := i.admin.ended(started.ID)
-			if o.Result != test.result {
-				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
-			}
+			o := i.admin.checkEnds(started.ID, test.result)
 			if want := "Going back did not work either"; strings.Contains(o.Reason, want) != (test.result == "failed") {
 				t.Errorf("the reason is %q, want it to say %q only if the operation failed", o.Reason, want)
 			}
@@ -224,9 +215,7 @@ func TestAppThatNeverStoppedHasItsTimeWhenItsChangeGoesBack(t *testing.T) {
 	release()
 
 	i.web.startAgent("agent")
-	if o := i.admin.ended(started.ID); o.Result != "undone" {
-		t.Errorf("the operation has %s (%s), want undone", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(started.ID, "undone")
 	if got := i.web.containersOf(created.ID); got != 1 {
 		t.Errorf("the app had %d containers, want only the one from before", got)
 	}
@@ -258,9 +247,7 @@ func TestFirstStartTakesNothingOfTheTimeToBecomeReady(t *testing.T) {
 			if stops {
 				i.web.startAgent("agent")
 			}
-			if o := i.admin.ended(started.ID); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(started.ID, "succeeded")
 			if got := i.web.containersOf(created.ID) - containers; got != 1 {
 				t.Errorf("the operation started %d containers, want 1", got)
 			}
@@ -322,9 +309,7 @@ func TestStartThatSystemdNeverAnswersIsNotWaitedForForEver(t *testing.T) {
 				return slices.Contains(admin.operation(started.ID).steps(), "checking")
 			})
 			release()
-			if o := admin.ended(started.ID); o.Result != test.result {
-				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
-			}
+			admin.checkEnds(started.ID, test.result)
 			// The 3 seconds have room for 7 checks, and the one from before passes the first one.
 			if got := web.checks() - checked; got > 8 {
 				t.Errorf("nori checked the app %d times, want what 3 seconds have room for", got)
@@ -350,7 +335,7 @@ func TestAppThatEndsBeforeItIsInspectedSaysHowItEnded(t *testing.T) {
 	})
 	web.endsApp(created.ID, 1)
 
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+	admin.ended(started.ID)
 	const want = "it did not run for 200ms in a row within 3s. It ended by itself once, with the exit code 1."
 	o := admin.operation(started.ID)
 	if o.Result != "failed" {

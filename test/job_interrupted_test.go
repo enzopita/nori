@@ -71,10 +71,7 @@ func TestJobNeverRunsTwiceForOneOperation(t *testing.T) {
 				i.admin.waitForMachine("web", true)
 				test.after(i.web, started.AppID)
 
-				o := i.admin.ended(started.ID)
-				if o.Result != test.result {
-					t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
-				}
+				o := i.admin.checkEnds(started.ID, test.result)
 				if !strings.Contains(o.Reason, test.reason) {
 					t.Errorf("the reason is %q, want it to say %q", o.Reason, test.reason)
 				}
@@ -113,9 +110,7 @@ func TestAgentKeepsHowAJobEndedWithoutTheServer(t *testing.T) {
 
 	i.admin.startServer("--data", i.data, "--listen", i.server.address)
 	i.web.startAgent("agent")
-	if o := i.admin.ended(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(started.ID, "succeeded")
 }
 
 func TestJobStaysAsItEndedAfterEverythingStartsAgain(t *testing.T) {
@@ -169,9 +164,7 @@ func TestInterruptedJobLeavesNoContainer(t *testing.T) {
 		{"Names":["of-someone-else"],"Image":"nginx","State":"exited"}]`))
 	i.web.startAgent("agent")
 
-	if o := i.admin.ended(started.ID); o.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(started.ID, "failed")
 	var removed []string
 	for _, asked := range i.web.askedOfPodman() {
 		if strings.HasPrefix(asked, "rm ") {
@@ -202,9 +195,7 @@ func TestLongJobDoesNotHoldTheOtherApps(t *testing.T) {
 		t.Errorf("the operation of the job has %s (%s), want running", o.Result, o.Reason)
 	}
 	web.endsJob(started.AppID, 0)
-	if o := admin.ended(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation of the job has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	admin.checkEnds(started.ID, "succeeded")
 }
 
 // The volume stays from when the job runs, however the job ends.

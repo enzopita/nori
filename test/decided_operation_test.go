@@ -58,9 +58,7 @@ func TestAppThatBecameReadyIsNotJudgedAgain(t *testing.T) {
 			i.web.checksAppsWith("exit 1")
 			i.web.changesMade(started.ID, "tried", time.Now().Add(-time.Hour).Format(time.RFC3339Nano))
 			i.web.startAgent("agent")
-			if o := i.admin.ended(started.ID); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(started.ID, "succeeded")
 			if got := i.web.unitOfApp(started.AppID); got != unit {
 				t.Errorf("the unit of the app is\n%s\nwant still the one with which it became ready:\n%s", got, unit)
 			}
@@ -102,9 +100,7 @@ func TestChangeThatRunsNothingIsNotUndoneOnceItIsDone(t *testing.T) {
 				t.Fatal(err)
 			}
 			i.web.startAgent("agent")
-			if o := i.admin.ended(started.ID); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(started.ID, "succeeded")
 			if got := i.web.unitOfApp(created.ID); got != unit {
 				t.Errorf("the unit of the app is\n%s\nwant still the one of the change:\n%s", got, unit)
 			}
@@ -135,9 +131,7 @@ func TestRunKeepsWhatItGaveItsJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	i.web.startAgent("agent")
-	if o := i.admin.ended(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(started.ID, "succeeded")
 	if got := i.web.unitOfApp(job.ID); got != unit {
 		t.Errorf("the unit of the job is\n%s\nwant still the one of the run:\n%s", got, unit)
 	}

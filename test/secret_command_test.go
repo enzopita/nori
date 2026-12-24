@@ -234,8 +234,7 @@ func TestSecretThatNoCommandCanHaveChangesNothing(t *testing.T) {
 			traces := web.traces()
 
 			started := readJSON[appOperation](admin, "app", action, "blog/web", "--image", "nginx:1.30", "--no-wait", "--", "run", asSecret("ODD"))
-			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-			o := admin.operation(started.ID)
+			o := admin.ended(started.ID)
 			if o.Result != "failed" {
 				t.Errorf("the operation has %s, want failed", o.Result)
 			}

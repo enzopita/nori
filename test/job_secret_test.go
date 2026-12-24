@@ -100,9 +100,7 @@ func TestLongJobKeepsItsVolumeAndItsSecretWhileOtherAppsChange(t *testing.T) {
 	}
 
 	web.endsJob(job.AppID, 0)
-	if o := admin.ended(job.ID); o.Result != "succeeded" {
-		t.Errorf("the operation of the job has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	admin.checkEnds(job.ID, "succeeded")
 	checkNoDrift(t, admin, "after the job ended")
 }
 

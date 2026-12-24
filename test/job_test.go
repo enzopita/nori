@@ -30,6 +30,16 @@ func (c *computer) ended(id string) appOperation {
 	return c.operation(id)
 }
 
+// checkEnds waits until an operation ends, checks its result, and returns it.
+func (c *computer) checkEnds(id, result string) appOperation {
+	c.t.Helper()
+	o := c.ended(id)
+	if o.Result != result {
+		c.t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, result)
+	}
+	return o
+}
+
 // checkFailureSays fails the test if a command was not refused with a code, and with a text
 // that says something.
 func checkFailureSays(t *testing.T, r result, code, says string) {
@@ -63,10 +73,7 @@ func TestJobRunsOnceAndSaysHowItEnded(t *testing.T) {
 			}
 
 			web.endsJob(started.AppID, test.exitCode)
-			o := admin.ended(started.ID)
-			if o.Result != test.result {
-				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
-			}
+			o := admin.checkEnds(started.ID, test.result)
 			if !strings.Contains(o.Reason, test.reason) {
 				t.Errorf("the reason is %q, want it to say %q", o.Reason, test.reason)
 			}
@@ -117,10 +124,7 @@ func TestJobDoesNotEndWellOnlyBecauseSystemdSaysSo(t *testing.T) {
 			admin.waitForStep(waiting.ID, "waiting")
 
 			test.ends(web, started.AppID)
-			o := admin.ended(started.ID)
-			if o.Result != "failed" {
-				t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-			}
+			o := admin.checkEnds(started.ID, "failed")
 			if !strings.Contains(o.Reason, test.reason) {
 				t.Errorf("the reason is %q, want it to say %q", o.Reason, test.reason)
 			}
@@ -424,9 +428,7 @@ func TestJobHasNoTimeLimit(t *testing.T) {
 		t.Errorf("after the time of an app that has to become ready, the operation has %s (%s), want running", o.Result, o.Reason)
 	}
 	web.endsJob(started.AppID, 0)
-	if o := admin.ended(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	admin.checkEnds(started.ID, "succeeded")
 }
 
 func TestLogsOfEachTimeThatAJobRanAreReadApart(t *testing.T) { //nolint:tparallel // as below

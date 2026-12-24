@@ -373,7 +373,7 @@ func TestImageOfAnInterruptedOperationIsNotForgotten(t *testing.T) {
 	<-i.agent.exited
 	release()
 	i.web.startAgent("agent")
-	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
+	i.admin.ended(i.operation)
 
 	i.web.updatesTo(i.admin, version3)
 	i.web.waitForImages(version2, version3)

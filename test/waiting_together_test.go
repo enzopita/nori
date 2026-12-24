@@ -25,10 +25,7 @@ func startsWaitingForTwo(t *testing.T, action, until string) (w *waiting, job ap
 // run, and left the app as it was.
 func (w *waiting) checkDatabaseIsStopped(action, id string) {
 	w.t.Helper()
-	o := w.ends(id)
-	if o.Result != "failed" {
-		w.t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-	}
+	o := w.admin.checkEnds(id, "failed")
 	if want := "it depends on blog/db, which does not run, and nothing starts it. To start it: nori app start blog/db"; o.Reason != want {
 		w.t.Errorf("the reason is %q, want %q", o.Reason, want)
 	}
@@ -58,9 +55,7 @@ func TestAppWaitsAgainForOneThatEndsDuringTheWait(t *testing.T) {
 		t.Error("the app started again before the one that it depends on")
 	}
 	w.machine().startsAppAgain(w.db.ID, 1)
-	if o := w.ends(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	w.admin.checkEnds(started.ID, "succeeded")
 }
 
 // Until an operation stops its app, it can still leave it as it was.

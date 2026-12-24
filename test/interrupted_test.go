@@ -41,10 +41,7 @@ func TestOperationGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			<-agent.exited
 			release()
 			web.startAgent("agent")
-			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-			if o := admin.operation(started.ID); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			admin.checkEnds(started.ID, "succeeded")
 			if state := readJSON[app](admin, "app", "show", "blog/web").State; state != "running" {
 				t.Errorf("the app is %s, want running", state)
 			}
@@ -96,10 +93,7 @@ func TestAppIsNotStartedAgainAfterItsAgentWasKilled(t *testing.T) {
 				})
 				test.meanwhile(i.web, started.AppID)
 				i.web.startAgent("agent")
-				waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-				if o := i.admin.operation(started.ID); o.Result != result {
-					t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, result)
-				}
+				i.admin.checkEnds(started.ID, result)
 				if got := i.web.containersOf(started.AppID) - before; got != containers {
 					t.Errorf("the operation started %d containers, want %d", got, containers)
 				}
@@ -141,10 +135,7 @@ func TestAppThatStillStartsWhenItsAgentIsBackStartsOnce(t *testing.T) {
 			i.web.startAgent("agent")
 			i.web.waitForStarts(started.AppID, asked+1)
 			release()
-			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-			if o := i.admin.operation(started.ID); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(started.ID, "succeeded")
 			if got := i.web.containersOf(started.AppID) - before; got != 1 {
 				t.Errorf("the operation started %d containers, want 1", got)
 			}
@@ -421,9 +412,7 @@ func TestAppWhoseImageIsGoneWaitsForItsCredential(t *testing.T) {
 			}
 
 			test.meanwhile(i)
-			if o := i.admin.ended(i.operation); o.Result != test.result {
-				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
-			}
+			i.admin.checkEnds(i.operation, test.result)
 			if got := i.web.downloads(); got != test.downloads {
 				t.Errorf("the machine downloaded the image %d times, want %d", got, test.downloads)
 			}
@@ -453,9 +442,7 @@ func TestCredentialComesAfterTheServerFailedBeforeItHeardOfTheDownload(t *testin
 	i.web.waitForRecord(i.operation, `"steps":["downloading"]`)
 
 	i.killServer()
-	if o := i.admin.ended(i.operation); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(i.operation, "succeeded")
 	if got := i.web.downloads(); got != 2 {
 		t.Errorf("the machine downloaded the image %d times, want 2", got)
 	}
@@ -485,10 +472,7 @@ func TestOperationNeedsNothingOnceItReplacesTheContainer(t *testing.T) {
 			downloads := i.web.downloads()
 
 			i.web.startAgent("agent")
-			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
-			if o := i.admin.operation(i.operation); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(i.operation, "succeeded")
 			if got := i.web.downloads(); got != downloads {
 				t.Errorf("the machine downloaded the image %d times, want %d", got, downloads)
 			}
@@ -561,11 +545,7 @@ func TestOperationThatCannotGoOnIsCancelled(t *testing.T) {
 					if isAway {
 						i.web.startAgent("agent")
 					}
-					waitUntil(t, "the operation ends", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
-					o := i.admin.operation(i.operation)
-					if o.Result != "cancelled" {
-						t.Errorf("the operation has %s (%s), want cancelled", o.Result, o.Reason)
-					}
+					o := i.admin.checkEnds(i.operation, "cancelled")
 					if o.Reason != "" {
 						t.Errorf("the reason is %q, want none", o.Reason)
 					}
@@ -776,7 +756,7 @@ func (i *interruption) recorded() {
 	i.server.waitForMessage("could not record how an operation goes") // so it has the result
 	i.agent.signal(syscall.SIGSTOP)
 	i.releaseData()
-	waitUntil(i.t, "the server records the result", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
+	i.admin.ended(i.operation)
 }
 
 func (i *interruption) killAgent() {
@@ -820,7 +800,7 @@ func TestOperationEndsAsItWasAfterAFailureAtAnyMoment(t *testing.T) {
 				i := startsInterruption(t)
 				test.stop(i)
 				fail(i)
-				waitUntil(t, "the operation ends", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
+				i.admin.ended(i.operation)
 				// Whatever the server or the agent would still do about it, they do after this.
 				i.admin.waitForMachine("web", true)
 				if o := i.admin.operation(i.operation); o.Result != test.result {
@@ -952,10 +932,7 @@ func TestMachineThatStopsInterruptsAnOperation(t *testing.T) {
 	starts()
 	i.web.pullsWith("")
 	i.web.startAgent("agent")
-	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-	if o := i.admin.operation(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(started.ID, "succeeded")
 }
 
 func TestOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) {
@@ -972,11 +949,7 @@ func TestOperationThatFailsAfterAnInterruptionLeavesNothing(t *testing.T) {
 	i.web.pullsWith("echo 'Error: manifest unknown: the registry is gone' >&2; exit 125")
 	i.web.startAgent("agent")
 
-	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-	o := i.admin.operation(started.ID)
-	if o.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-	}
+	o := i.admin.checkEnds(started.ID, "failed")
 	if want := "does not exist"; !strings.Contains(o.Reason, want) {
 		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}
@@ -1054,17 +1027,14 @@ func TestSecondAgentInTheSameFolderDoesNotRepeatAnOperation(t *testing.T) {
 	i := startsInterruption(t)
 	release := i.web.holdsDownloads()
 	started := i.admin.startsApp()
-	i.admin.waitForStep(started.ID, "downloading")
+	i.web.waitForDownloads(1)
 
 	i.agent.signal(syscall.SIGSTOP) // the server uses the second one, because this one does not answer
 	i.web.startAgent("agent")
 	i.server.waitForMessage("does not say how an operation goes")
 	i.agent.signal(syscall.SIGCONT)
 	release()
-	waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-	if o := i.admin.operation(started.ID); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(started.ID, "succeeded")
 	if downloads := i.web.downloads(); downloads != 1 {
 		t.Errorf("the machine downloaded the image %d times, want 1", downloads)
 	}
@@ -1103,10 +1073,7 @@ func TestAgentFinishesTheReplacementOfAContainerWithoutTheServer(t *testing.T) {
 			}
 
 			i.admin.startServer("--data", i.data, "--listen", i.server.address)
-			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-			if o := i.admin.operation(started.ID); o.Result != test.result {
-				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
-			}
+			i.admin.checkEnds(started.ID, test.result)
 			if got := i.admin.appNow().State; got != "running" {
 				t.Errorf("the app is %s, want running", got)
 			}

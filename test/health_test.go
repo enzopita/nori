@@ -32,10 +32,7 @@ func TestAppWithAHealthCheckIsReadyOnceItPasses(t *testing.T) {
 			}
 
 			web.checksAppsWith("")
-			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-			if o := admin.operation(started.ID); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			admin.checkEnds(started.ID, "succeeded")
 			if got := admin.appNow().State; got != "healthy" {
 				t.Errorf("once the check passed, the app is %s, want healthy", got)
 			}

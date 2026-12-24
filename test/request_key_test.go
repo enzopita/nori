@@ -184,7 +184,9 @@ func (tool *tool) sendWithKey(c change, authorization, key string) (status int, 
 // shownOnce takes what only the first answer to a request has.
 var shownOnce = regexp.MustCompile(`,?"(access_token|join_token|value)":"[^"]*",?`)
 
-func TestRepeatedRequestGivesTheSameAnswerAndChangesNothing(t *testing.T) {
+// Each request prepares a machine and what it changes, so all that a key does with it is
+// checked on the same one.
+func TestKeyOfEveryRequestThatChangesSomething(t *testing.T) {
 	t.Parallel()
 	for name, prepare := range changes {
 		t.Run(name, func(t *testing.T) {
@@ -210,7 +212,8 @@ func TestRepeatedRequestGivesTheSameAnswerAndChangesNothing(t *testing.T) {
 				t.Errorf("the second time, the server answered a token again: %s", again)
 			}
 			made := 0
-			for _, entry := range admin.auditLog()[start:] {
+			log := admin.auditLog()
+			for _, entry := range log[start:] {
 				if entry.Result == "success" || entry.Result == "accepted" {
 					made++
 				}
@@ -218,6 +221,20 @@ func TestRepeatedRequestGivesTheSameAnswerAndChangesNothing(t *testing.T) {
 			if made != 1 {
 				t.Errorf("the audit log has %d changes, want 1", made)
 			}
+			t.Run("says what the request did", func(t *testing.T) { //nolint:paralleltest // the checks share a server
+				status, answer := newTool(t, s).askAboutKey(bearer, "key-1", "")
+				checkUsedKey(t, status, answer, first, log)
+			})
+			t.Run("is refused to another request", func(t *testing.T) { //nolint:paralleltest // the checks share a server
+				status, answer := newTool(t, s).sendWithKey(newProjectNamed("another"), bearer, "key-1")
+				checkRefused(t, status, answer, http.StatusUnprocessableEntity, "request-key-reused")
+				if strings.Contains(answer, "another") {
+					t.Errorf("the answer repeats what was asked: %s", answer)
+				}
+				if slices.ContainsFunc(admin.in(t).projects(), func(p project) bool { return p.Name == "another" }) {
+					t.Error("the project was created")
+				}
+			})
 			admin.waitForEndOf(first)
 		})
 	}
@@ -280,41 +297,10 @@ func (c *computer) waitForEndOf(answer string) {
 	if err := json.Unmarshal([]byte(answer), &started); err != nil || started.Result == "" {
 		return
 	}
-	waitUntil(c.t, "the operation ends", func() bool { return c.operation(started.ID).EndedAt != "" })
+	c.ended(started.ID)
 }
 
 func withoutShownOnce(answer string) string { return shownOnce.ReplaceAllString(answer, "") }
-
-func TestKeyIsRefusedToAnotherRequest(t *testing.T) {
-	t.Parallel()
-	for name, prepare := range changes {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s, admin, web := startServerWithMachine(t)
-			request, bearer := prepare(t, admin, web), "Bearer "+s.token()
-			status, first := newTool(t, s).sendWithKey(request, bearer, "key-1")
-			if status >= 300 {
-				t.Fatalf("the server answered %d: %s", status, first)
-			}
-
-			other := change{"POST", "/api/v1/projects", `{"name":"another"}`}
-			status, answer := newTool(t, s).sendWithKey(other, bearer, "key-1")
-			if status != http.StatusUnprocessableEntity {
-				t.Errorf("the server answered %d, want 422", status)
-			}
-			if got, want := parseFailure(t, answer).Code, "request-key-reused"; got != want {
-				t.Errorf("the code is %q, want %q", got, want)
-			}
-			if strings.Contains(answer, "another") {
-				t.Errorf("the answer repeats what was asked: %s", answer)
-			}
-			if slices.ContainsFunc(admin.projects(), func(p project) bool { return p.Name == "another" }) {
-				t.Error("the project was created")
-			}
-			admin.waitForEndOf(first)
-		})
-	}
-}
 
 // changeWithKey makes a change that the server accepts, with the key key-1.
 func (tool *tool) changeWithKey(c change, authorization string) (answer string) {
@@ -490,46 +476,37 @@ func (tool *tool) askAboutKey(authorization, key, intent string) (status int, an
 	return response.StatusCode, readAll(tool.t, response)
 }
 
-func TestKeySaysWhatItsRequestDid(t *testing.T) {
-	t.Parallel()
-	for name, prepare := range changes {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s, admin, web := startServerWithMachine(t)
-			request, bearer := prepare(t, admin, web), "Bearer "+s.token()
-			first := newTool(t, s).changeWithKey(request, bearer)
-			made := admin.auditLog()
-
-			status, answer := newTool(t, s).askAboutKey(bearer, "key-1", "")
-			if status != http.StatusOK {
-				t.Fatalf("the server answered %d: %s", status, answer)
-			}
-			var used usedKey
-			decode(t, answer, &used)
-			if want := "key-1"; used.RequestKey != want {
-				t.Errorf("the key is %q, want %q", used.RequestKey, want)
-			}
-			if !slices.ContainsFunc(made, func(e entry) bool {
-				return e.Action == used.Action && e.Target == used.Target && e.Operation == used.Operation
-			}) {
-				t.Errorf("the key did %q to %q in the operation %q, which is not in the audit log: %+v", used.Action, used.Target, used.Operation, made)
-			}
-			if first != "" {
-				var want any
-				decode(t, withoutShownOnce(first), &want)
-				if !reflect.DeepEqual(used.Answer, want) {
-					t.Errorf("the answer was %v, want %v", used.Answer, want)
-				}
-			} else if used.Answer != nil {
-				t.Errorf("the answer was %v, want none", used.Answer)
-			}
-			if token := tokenPattern.FindString(answer); token != "" {
-				t.Errorf("the server answered a token again: %s", answer)
-			}
-			if got, want := used.ExpiresAt.Sub(used.UsedAt), 7*24*time.Hour; got != want {
-				t.Errorf("the key lasts %v, want %v", got, want)
-			}
-		})
+// checkUsedKey checks what the server says that a request with the key key-1 did, whose
+// first answer was that one.
+func checkUsedKey(t *testing.T, status int, answer, first string, log []entry) {
+	t.Helper()
+	if status != http.StatusOK {
+		t.Fatalf("the server answered %d: %s", status, answer)
+	}
+	var used usedKey
+	decode(t, answer, &used)
+	if want := "key-1"; used.RequestKey != want {
+		t.Errorf("the key is %q, want %q", used.RequestKey, want)
+	}
+	if !slices.ContainsFunc(log, func(e entry) bool {
+		return e.Action == used.Action && e.Target == used.Target && e.Operation == used.Operation
+	}) {
+		t.Errorf("the key did %q to %q in the operation %q, which is not in the audit log: %+v", used.Action, used.Target, used.Operation, log)
+	}
+	if first != "" {
+		var want any
+		decode(t, withoutShownOnce(first), &want)
+		if !reflect.DeepEqual(used.Answer, want) {
+			t.Errorf("the answer was %v, want %v", used.Answer, want)
+		}
+	} else if used.Answer != nil {
+		t.Errorf("the answer was %v, want none", used.Answer)
+	}
+	if token := tokenPattern.FindString(answer); token != "" {
+		t.Errorf("the server answered a token again: %s", answer)
+	}
+	if got, want := used.ExpiresAt.Sub(used.UsedAt), 7*24*time.Hour; got != want {
+		t.Errorf("the key lasts %v, want %v", got, want)
 	}
 }
 

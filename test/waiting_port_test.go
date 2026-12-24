@@ -35,7 +35,7 @@ func TestAppThatWaitsHasItsPorts(t *testing.T) {
 				w.admin.checkTaken(port.Machine, "waiting for another app")
 			}
 			w.machine().checksAppsWith("true")
-			if o := w.ends(started.ID); o.Result != "succeeded" {
+			if o := w.admin.ended(started.ID); o.Result != "succeeded" {
 				t.Fatalf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 			}
 			w.admin.checkPorts(w.machine(), started.Ports, "waiting for another app")
@@ -76,10 +76,7 @@ func TestOperationThatWaitedAndFailedReturnsWhatItReserved(t *testing.T) {
 				started := w.beginsWithPort(action, port)
 				repair := test.breaks(t, w, port)
 
-				o := w.ends(started.ID)
-				if o.Result != "failed" {
-					t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-				}
+				o := w.admin.checkEnds(started.ID, "failed")
 				if !strings.Contains(o.Reason, test.reason) {
 					t.Errorf("the reason is %q, want it to say %q", o.Reason, test.reason)
 				}

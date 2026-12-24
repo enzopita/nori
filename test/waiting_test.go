@@ -51,13 +51,6 @@ func (w *waiting) begins(action, until string) appOperation {
 	return readJSON[appOperation](w.admin, args...)
 }
 
-// ends waits until an operation ends, and returns it.
-func (w *waiting) ends(id string) appOperation {
-	w.t.Helper()
-	waitUntil(w.t, "the operation ends", func() bool { return w.admin.operation(id).EndedAt != "" })
-	return w.admin.operation(id)
-}
-
 // checkUntouched fails the test if the app is not as it was before an action.
 func (w *waiting) checkUntouched(action string) {
 	w.t.Helper()
@@ -111,10 +104,7 @@ func TestAppWaitsForOneThatIsStarting(t *testing.T) {
 				t.Error("the app started before the one that it waits for was healthy")
 			}
 			w.machine().checksAppsWith("true")
-			o := w.ends(started.ID)
-			if o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			o := w.admin.checkEnds(started.ID, "succeeded")
 			if !slices.Equal(o.steps(), steps) {
 				t.Errorf("the steps are %q, want %q", o.steps(), steps)
 			}
@@ -171,7 +161,7 @@ func TestNothingChangesIfADependencyDoesNotGetThere(t *testing.T) {
 				w := startsWaiting(t, action, test.until)
 				test.meanwhile(w)
 
-				o := w.ends(w.begins(action, test.until).ID)
+				o := w.admin.ended(w.begins(action, test.until).ID)
 				if o.Result != "failed" {
 					t.Errorf("the operation has %s, want failed", o.Result)
 				}
@@ -239,10 +229,7 @@ func TestAppDoesNotWaitForOneThatRunsUntilItIsReplaced(t *testing.T) {
 	change := readJSON[appOperation](w.admin, "app", "change", "blog/db", "--variable", "A=1", "--no-wait")
 	w.admin.waitForStep(change.ID, "downloading")
 
-	o := w.ends(w.begins("restart", "started").ID)
-	if o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	o := w.admin.checkEnds(w.begins("restart", "started").ID, "succeeded")
 	if want := "waiting"; slices.Contains(o.steps(), want) {
 		t.Errorf("the steps are %q, want them not to have %q", o.steps(), want)
 	}
@@ -271,10 +258,7 @@ func TestWaitingOperationLeavesWhatSomeoneWroteMeanwhile(t *testing.T) {
 			w.unit = w.machine().unitOfApp(w.web.ID)
 			w.machine().checksAppsWith("true")
 
-			o := w.ends(started.ID)
-			if o.Result != "failed" {
-				t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-			}
+			o := w.admin.checkEnds(started.ID, "failed")
 			if want := "the app is not as Nori recorded it, so nothing changed"; !strings.Contains(o.Reason, want) {
 				t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 			}
@@ -316,10 +300,7 @@ func TestWaitGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			w.machine().checksAppsWith("true")
 			w.machine().startAgent("agent")
 
-			o := w.ends(started.ID)
-			if o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			o := w.admin.checkEnds(started.ID, "succeeded")
 			if !slices.Equal(o.steps(), steps) {
 				t.Errorf("the steps are %q, want %q", o.steps(), steps)
 			}
@@ -343,9 +324,7 @@ func TestOperationThatWaitedDoesNotWaitAgain(t *testing.T) {
 			release()
 			w.machine().startAgent("agent")
 
-			if o := w.ends(started.ID); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			w.admin.checkEnds(started.ID, "succeeded")
 		})
 	}
 }

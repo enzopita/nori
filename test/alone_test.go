@@ -53,7 +53,7 @@ func TestAgentAsksTheServerBeforeItGoesOn(t *testing.T) {
 			}
 
 			i.admin.startServer("--data", i.data, "--listen", i.server.address)
-			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(left.ID).EndedAt != "" })
+			i.admin.ended(left.ID)
 			i.web.waitForRecord(left.ID, `"closed":true`)
 			if o := i.admin.operation(left.ID); o.Result != test.result {
 				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)

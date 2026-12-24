@@ -152,10 +152,7 @@ func TestRestartChecksPodmanAfterItWaited(t *testing.T) {
 	web.breaksPodmanFor(`ps\ *`, failsWith(saysDamaged, 125))
 	release()
 
-	failed := admin.ended(started.ID)
-	if failed.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", failed.Result, failed.Reason)
-	}
+	failed := admin.checkEnds(started.ID, "failed")
 	if failed.Reason != endsDamaged {
 		t.Errorf("the reason is %q, want %q", failed.Reason, endsDamaged)
 	}
@@ -191,9 +188,7 @@ func TestStartThatBeganDoesNotCheckPodmanAgain(t *testing.T) {
 			release()
 			i.web.startAgent("agent")
 
-			if o := i.admin.ended(started.ID); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(started.ID, "succeeded")
 			if got := i.web.containersOf(created.ID); got != 2 {
 				t.Errorf("the app had %d containers, want the one from before and one more", got)
 			}
@@ -509,10 +504,7 @@ func TestChangeAndItsUndoingSayOnceWhyPodmanFailed(t *testing.T) {
 	web.damagesPodman()
 	release()
 
-	failed := admin.ended(started.ID)
-	if failed.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", failed.Result, failed.Reason)
-	}
+	failed := admin.checkEnds(started.ID, "failed")
 	if want := endsDamaged + " Going back did not work either."; failed.Reason != want {
 		t.Errorf("the reason is %q, want %q", failed.Reason, want)
 	}

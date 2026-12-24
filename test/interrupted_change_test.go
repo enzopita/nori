@@ -118,10 +118,7 @@ func TestChangeOfAnAppGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			release()
 			i.web.startAgent("agent")
 
-			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(i.operation).EndedAt != "" })
-			if o := i.admin.operation(i.operation); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(i.operation, "succeeded")
 			if state := i.admin.stateOfOnlyApp(); state != want {
 				t.Errorf("the app is %s, want %s", state, want)
 			}

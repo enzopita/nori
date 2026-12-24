@@ -24,11 +24,7 @@ func TestAppGoesBackToTheSecretsThatItUsed(t *testing.T) {
 			t.Errorf("while the app goes back, deleting %s printed %q, want it to be in use", name, r.stderr)
 		}
 	}
-	waitUntil(t, "the app went back", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	o := admin.operation(started.ID)
-	if o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	o := admin.checkEnds(started.ID, "succeeded")
 	if want := []string{"TOKEN"}; !slices.Equal(o.Exposed, want) {
 		t.Errorf("the exposed secrets are %q, want %q", o.Exposed, want)
 	}

@@ -57,7 +57,7 @@ func TestRestoredAgentDoesNotRepeatAChange(t *testing.T) {
 					first, release := i.changesUntil(held, "--variable", variable)
 					backup := i.web.backUpAgent()
 					release()
-					waitUntil(t, "the first change ends", func() bool { return i.admin.operation(first.ID).EndedAt != "" })
+					i.admin.ended(first.ID)
 					i.admin.changed("change", "blog/web", "--variable", "A=\uffff") // which needs a secret
 					unit, containers, secrets := i.web.unitOfApp(created.ID), i.web.containersOf(created.ID), i.web.secretsOfPodman()
 
@@ -226,10 +226,7 @@ func TestRestoredAgentBeginsWithAnotherStep(t *testing.T) {
 			test.meanwhile(i.web)
 			i.web.checksAppsWith("true")
 			i.web.startAgent("agent")
-			o := i.admin.ended(started.ID)
-			if o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			o := i.admin.checkEnds(started.ID, "succeeded")
 			if !slices.Equal(o.steps(), test.steps) {
 				t.Errorf("the steps are %q, want %q", o.steps(), test.steps)
 			}
@@ -373,9 +370,7 @@ func TestOperationWhoseRecordIsDamagedEndsOnceTheAgentIsAccepted(t *testing.T) {
 			if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
 				t.Fatalf("machine accept exited with %d: %s", r.exitCode, r.stderr)
 			}
-			if o := i.admin.ended(started.ID); o.Result != "abandoned" {
-				t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(started.ID, "abandoned")
 			i.web.waitForRecord(started.ID, `"closed":true`)
 			i.admin.waitForMachine("web", true)
 			if test.waits {
@@ -483,9 +478,7 @@ func TestRestoredAgentLeavesALaterRunOfAJob(t *testing.T) {
 			}
 
 			// The job goes on, but nobody will know how it ends.
-			if o := i.admin.ended(second.ID); o.Result != "abandoned" {
-				t.Errorf("the later run has %s (%s), want abandoned", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(second.ID, "abandoned")
 			checkFailureSays(t, i.admin.change("run", "blog/migrate", "--json"), "drift", "nori app apply blog/migrate")
 			i.admin.changed("apply", "blog/migrate")
 			now := i.admin.jobNow()
@@ -546,9 +539,7 @@ func TestRestoredAgentNeitherRunsAJobAgainNorDeletesItsData(t *testing.T) {
 			if r := i.admin.nori("", "machine", "accept", "web", "--yes"); r.exitCode != 0 {
 				t.Errorf("machine accept exited with %d: %s", r.exitCode, r.stderr)
 			}
-			if o := i.admin.ended(started.ID); o.Result != "abandoned" {
-				t.Errorf("the operation has %s (%s), want abandoned", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(started.ID, "abandoned")
 			i.web.waitForRecord(started.ID, `"closed":true`)
 			if got := i.web.containersOf(started.AppID); got != containers {
 				t.Errorf("the job had %d containers, want still %d", got, containers)

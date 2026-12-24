@@ -112,10 +112,7 @@ func TestChangeWithVolumesGoesOnAfterItsAgentWasKilled(t *testing.T) {
 			release()
 			i.web.startAgent("agent")
 
-			waitUntil(t, "the operation ends", func() bool { return i.admin.operation(started.ID).EndedAt != "" })
-			if o := i.admin.operation(started.ID); o.Result != test.result {
-				t.Errorf("the operation has %s (%s), want %s", o.Result, o.Reason, test.result)
-			}
+			i.admin.checkEnds(started.ID, test.result)
 			now := i.admin.appNow()
 			if got := placed(now.Volumes); !slices.Equal(got, test.want) {
 				t.Errorf("the app has the volumes %q, want %q", got, test.want)

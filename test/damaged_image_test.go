@@ -385,9 +385,7 @@ func TestInterruptedDownloadBeginsAgain(t *testing.T) {
 	i.losesPower(version1)
 	i.web.startAgent("agent")
 
-	if o := i.admin.ended(i.operation); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(i.operation, "succeeded")
 	if i.web.isDamaged(version1) {
 		t.Error("the app has the image that the loss of power damaged")
 	}
@@ -431,9 +429,7 @@ func TestDownloadGoesOnAfterOnlyItsAgentStopped(t *testing.T) {
 	i.losesAgent(version1)
 	i.web.startAgent("agent")
 
-	if o := i.admin.ended(i.operation); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(i.operation, "succeeded")
 	if !i.web.isDamaged(version1) {
 		t.Error("Nori deleted the image, although its machine did not start again")
 	}
@@ -471,9 +467,7 @@ func TestOtherImagesStayAfterAnInterruptedDownload(t *testing.T) {
 			i.losesPower(version1, version2)
 			i.web.startAgent("agent")
 
-			if o := i.admin.ended(i.operation); o.Result != "succeeded" {
-				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-			}
+			i.admin.checkEnds(i.operation, "succeeded")
 			if i.web.isDamaged(version1) {
 				t.Error("the app has the image that the loss of power damaged")
 			}
@@ -537,9 +531,7 @@ func TestImageThatNoriMakesToDeleteOthersDoesNotStay(t *testing.T) {
 	i.losesPower()
 	i.web.startAgent("agent")
 
-	if o := i.admin.ended(i.operation); o.Result != "succeeded" {
-		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
-	}
+	i.admin.checkEnds(i.operation, "succeeded")
 	if i.web.hasImage(version2) {
 		t.Error("the image is still there")
 	}
@@ -554,10 +546,7 @@ func TestNothingIsDownloadedWhileAnInterruptedDownloadCannotBeDeleted(t *testing
 	i.web.write(layers, "{", 0o600)
 	i.web.startAgent("agent")
 
-	o := i.admin.ended(i.operation)
-	if o.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
-	}
+	o := i.admin.checkEnds(i.operation, "failed")
 	if want := "Nori cannot delete what that left, which can be damaged: cannot read " + layers; !strings.Contains(o.Reason, want) {
 		t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
 	}

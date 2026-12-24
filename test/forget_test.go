@@ -76,7 +76,7 @@ func TestMachineInUseIsNotRemoved(t *testing.T) {
 	})
 
 	web.goesOn()
-	waitUntil(t, "the volume is deleted", func() bool { return admin.operation(deleting.ID).EndedAt != "" })
+	admin.ended(deleting.ID)
 	if a := admin.appNow(); a.State != "running" {
 		t.Errorf("the app is %s, want running, as before", a.State)
 	}

@@ -105,7 +105,7 @@ func TestAppHasThePortsOfBothRevisionsDuringAChange(t *testing.T) {
 			}
 
 			release()
-			waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
+			admin.ended(started.ID)
 			kept, freed := test.left(before, after)
 			admin.checkPorts(web, kept, "the change")
 			admin.checkFree(freed)
@@ -223,11 +223,7 @@ func TestPortThatWasTakenDuringAChangeLeavesTheAppAsItWas(t *testing.T) {
 	stop := takePort(t, "127.0.0.1", port)
 	release()
 
-	waitUntil(t, "the operation ends", func() bool { return admin.operation(started.ID).EndedAt != "" })
-	ended := admin.operation(started.ID)
-	if ended.Result != "failed" {
-		t.Errorf("the operation has %s (%s), want failed", ended.Result, ended.Reason)
-	}
+	ended := admin.checkEnds(started.ID, "failed")
 	if want := fmt.Sprintf("the port %d of the machine is not free anymore", port); !strings.Contains(ended.Reason, want) {
 		t.Errorf("the reason is %q, want it to say %q", ended.Reason, want)
 	}
