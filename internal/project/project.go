@@ -55,23 +55,27 @@ var (
 
 // Projects describes every project that the access token covers.
 func (m *Manager) Projects(ctx context.Context, by access.Identity) ([]Project, error) {
-	stored, err := m.control.View(by).Projects(ctx)
-	if err != nil {
-		return nil, err
-	}
-	described := make([]Project, 0, len(stored))
-	for i := range stored {
-		project, err := m.describe(ctx, by, stored[i])
+	return m.control.View(by).AtOneMoment(ctx, func(view store.View) ([]Project, error) {
+		stored, err := view.Projects(ctx)
 		if err != nil {
 			return nil, err
 		}
-		described = append(described, project)
-	}
-	return described, nil
+		described := make([]Project, 0, len(stored))
+		for i := range stored {
+			project, err := m.describe(ctx, view, stored[i])
+			if err != nil {
+				return nil, err
+			}
+			described = append(described, project)
+		}
+		return described, nil
+	})
 }
 
-// describe adds to what the server keeps of a project the state that it has now.
-func (m *Manager) describe(ctx context.Context, by access.Identity, stored store.Project) (Project, error) {
+// describe adds to what a view has of a project the state that it has now. The view has to be
+// of one moment, with the project. Otherwise, one that was removed in part would look as if it
+// were being removed, if its removal ended in between.
+func (m *Manager) describe(ctx context.Context, view store.View, stored store.Project) (Project, error) {
 	switch {
 	case stored.Remover == "" && stored.PartlyRemoved:
 		return Project{stored, PartlyRemoved}, nil
@@ -80,7 +84,7 @@ func (m *Manager) describe(ctx context.Context, by access.Identity, stored store
 	case !stored.PartlyRemoved:
 		return Project{stored, Removing}, nil
 	}
-	removal, err := m.control.View(by).Operation(ctx, stored.Remover)
+	removal, err := view.Operation(ctx, stored.Remover)
 	if err != nil {
 		return Project{}, err
 	}
@@ -93,11 +97,9 @@ func (m *Manager) describe(ctx context.Context, by access.Identity, stored store
 // Project describes the project with a name. It returns access.ErrProjectNotFound
 // if there is none that the access token covers.
 func (m *Manager) Project(ctx context.Context, by access.Identity, name string) (Project, error) {
-	stored, err := m.control.Project(ctx, by, access.ActionReadProject, name, name)
-	if err != nil {
-		return Project{}, err
-	}
-	return m.describe(ctx, by, stored)
+	return m.control.InProject(ctx, by, access.ActionReadProject, name, name, func(view store.View, found store.Project) (Project, error) {
+		return m.describe(ctx, view, found)
+	})
 }
 
 // Create creates a project, and gives it a range of user IDs. It needs admin
