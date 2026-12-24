@@ -113,13 +113,18 @@ func clearAgain(ctx context.Context, order app.Order) error {
 }
 
 // replaceAll gives a prepared app its unit again, and ends the container that it has. Once
-// systemd stopped the app, nothing that Podman cannot do keeps it from starting again.
+// systemd stopped the app, nothing that Podman cannot do keeps it from starting again, also
+// if an interruption came before the operation wrote that down.
 func (o *operation) replaceAll(ctx context.Context, made Made) error {
 	content := []byte(made.Next)
 	if !o.order.Stopped {
 		content = startingWithMachine(made.Next)
 	}
-	if err := o.replaceUnit(ctx, content); err != nil {
+	if made.Installed { // before an interruption, so the app can be stopped already
+		if err := refuseFoundContainerOfOthers(ctx, o.order.App.ID); err != nil {
+			return err
+		}
+	} else if err := o.replaceUnit(ctx, content); err != nil {
 		return err
 	}
 	if err := stopUnit(ctx, o.order.App.ID); err != nil {
@@ -149,5 +154,8 @@ func (o *operation) replaceUnit(ctx context.Context, content []byte) error {
 	if err := dropAdditions(ctx, o.order.App.ID); err != nil {
 		return err
 	}
-	return writeUnit(ctx, o.order.App.ID, content)
+	if err := writeUnit(ctx, o.order.App.ID, content); err != nil {
+		return err
+	}
+	return o.notes.Keep(func(m *Made) { m.Installed = true })
 }

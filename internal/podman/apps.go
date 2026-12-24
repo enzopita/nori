@@ -493,7 +493,7 @@ func (o *operation) start(ctx context.Context) (applied bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	if made.Replaced {
+	if made.CanStart { // then the operation can have stopped the app, before an interruption too
 		err = refuseFoundContainerOfOthers(ctx, appID)
 	} else {
 		err = refuseContainerOfOthers(ctx, appID)
@@ -677,8 +677,9 @@ func refuseContainerOfOthers(ctx context.Context, appID string) error {
 }
 
 // refuseFoundContainerOfOthers is refuseContainerOfOthers for an app that its operation
-// stopped. Such an app has to start again, so only a container that is there keeps it from
-// that: while Podman cannot list them, systemd goes on trying.
+// stopped, or can have stopped before an interruption. Such an app has to start again, so only
+// a container that is there keeps it from that: while Podman cannot list them, systemd goes on
+// trying.
 func refuseFoundContainerOfOthers(ctx context.Context, appID string) error {
 	err := inCheckLimit(ctx, func(ctx context.Context) error { return refuseContainerOfOthers(ctx, appID) })
 	if _, isThere := errors.AsType[foreignContainerError](err); isThere || interrupted(ctx) {

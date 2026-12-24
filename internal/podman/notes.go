@@ -69,6 +69,9 @@ type Made struct {
 	// operation changed anything. From then on, it goes on without another check, and without
 	// waiting for other apps.
 	CanStart bool `json:"can_start,omitempty"`
+	// Installed says that systemd read the unit with which the operation gives an app its
+	// revision again. The operation stops the container from before only after that.
+	Installed bool `json:"installed,omitempty"`
 	// Replaced says that the operation stopped the container from before for good.
 	Replaced bool `json:"replaced,omitempty"`
 	// Stays says that the app keeps what the operation gave it: it became ready with that, or
