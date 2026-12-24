@@ -89,7 +89,9 @@ func (o *operation) change(ctx context.Context) (app.Outcome, error) {
 			return app.Outcome{}, interruption
 		}
 	}
-	outcome.KeepsVolumes, outcome.DataFolders, outcome.Unrestored = true, made.DataFolders, !isAsBefore
+	// If systemd never took the start of what the app had, nothing starts the app.
+	isDown := err != nil && now.Replaced && now.TriedAgain.IsZero()
+	outcome.KeepsVolumes, outcome.DataFolders, outcome.Unrestored = true, made.DataFolders, !isAsBefore || isDown
 	return outcome, nil
 }
 

@@ -454,9 +454,10 @@ func howToOpenAppOf(o api.Operation) string {
 }
 
 // goesOnText says what the machine of an app that is not ready does, if the app still
-// exists.
+// exists. If the operation did not get as far as checking the app, systemd did not take the
+// start, and nothing starts the app. One that went back without a start is Unrestored.
 func goesOnText(o api.Operation) string {
-	if o.Gone {
+	if o.Gone || !began(o, api.StepChecking) && !began(o, api.StepGoingBack) {
 		return ""
 	}
 	return fmt.Sprintf(". Its machine goes on starting it, which nori app stop %s ends", subject(o))

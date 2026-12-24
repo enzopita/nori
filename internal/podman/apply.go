@@ -46,9 +46,16 @@ func (o *operation) apply(ctx context.Context) (app.Outcome, error) {
 	if !o.order.Stopped {
 		err = o.startUnit(ctx, o.order.Document.ReadyTimeout)
 	}
-	outcome, err := o.outcomeOf(ctx, true, err)
-	if err != nil {
-		return app.Outcome{}, err
+	made, readErr := o.notes.Made()
+	if readErr != nil {
+		return app.Outcome{}, readErr
+	}
+	// If systemd never took the start, nothing brings an app to the new value of a secret but
+	// applying it again.
+	applied := err == nil || o.order.Action != app.ReplaceSecret || !made.Tried.IsZero()
+	outcome, err := o.outcomeOf(ctx, applied, err)
+	if err != nil || !applied {
+		return outcome, err
 	}
 	cleanBefore(ctx, o.order, made.Next)
 	return made.withImage(outcome), nil

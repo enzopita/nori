@@ -239,13 +239,15 @@ func TestInterruptedOperationEndsIfTheMachineNeverAnswers(t *testing.T) {
 	}
 	for name, test := range map[string]struct {
 		starts func(i *interruption) (operation, whole string)
+		says   string
 	}{
-		"an apply":  {starts("apply", "blog/web")},
-		"a restart": {starts("restart", "blog/web")},
+		"an apply":  {starts("apply", "blog/web"), "is as Nori recorded it again, but did not become ready: the container does not start"},
+		"a restart": {starts("restart", "blog/web"), "did not become ready: the container does not start"},
+		"a change":  {starts("change", "blog/web", "-e", "B=1"), "Nori could not give it back the revision that it had"},
 		"a replaced secret": {func(i *interruption) (operation, whole string) {
 			started := i.admin.startsReplacement()
 			return started.partOf("web"), started.ID
-		}},
+		}, "outdated. Nobody knows which value it has until someone applies it again: nori app apply blog/web"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -267,6 +269,13 @@ func TestInterruptedOperationEndsIfTheMachineNeverAnswers(t *testing.T) {
 			if want := "the container does not start"; !strings.Contains(o.Reason, want) {
 				t.Errorf("the reason is %q, want the last one, %q", o.Reason, want)
 			}
+			said := i.admin.nori("", "operation", "watch", whole).stderr
+			if !strings.Contains(said, test.says) {
+				t.Errorf("operation watch printed\n%s\nwant it to say %q", said, test.says)
+			}
+			if not := "goes on starting it"; strings.Contains(said, not) { // systemd never took a start
+				t.Errorf("operation watch printed\n%s\nwant it without %q", said, not)
+			}
 
 			repair()
 			i.admin.changed("apply", "blog/web")
@@ -278,6 +287,38 @@ func TestInterruptedOperationEndsIfTheMachineNeverAnswers(t *testing.T) {
 				t.Errorf("once it is applied again, the app has the drift %+v, want none", now.Drift)
 			}
 		})
+	}
+}
+
+// The app has the unit with the new value, and only the note that it starts now is missing.
+func TestReplacementThatNeverStartedTheAppDoesNotSayThatItHasTheOldValue(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.hasEditableApp()
+	var whole string
+	operation := stopsWhile["before the agent knew that the app stopped"](i, created.ID, func() string {
+		started := i.admin.startsReplacement()
+		whole = started.ID
+		return started.partOf("web")
+	})
+	const installed = `"installed":true`
+	record := i.web.record(operation)
+	if !strings.Contains(record, installed) {
+		t.Fatalf("the record is %s, want it to have %s", record, installed)
+	}
+	i.web.write(i.web.recordFile(operation), strings.Replace(record, installed, installed+`,"replaced":true`, 1), 0o600)
+	repair := i.web.keepsRecordAsItIs(operation)
+
+	i.web.startAgent("agent")
+	i.admin.waitForReason(operation, "permission denied")
+	time.Sleep(stuckLimit + patience) // until only the result is left to write down
+	repair()
+	if o := i.admin.ended(whole); o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+	said := i.admin.nori("", "operation", "watch", whole).stderr
+	if want := "outdated. Nobody knows which value it has until someone applies it again: nori app apply blog/web"; !strings.Contains(said, want) {
+		t.Errorf("operation watch printed\n%s\nwant it to say %q", said, want)
 	}
 }
 
