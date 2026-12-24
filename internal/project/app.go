@@ -670,37 +670,20 @@ type StartedChange struct {
 	Drift []app.Drift
 }
 
-// errTouched means that Nori did something to an app after its machine was asked about
-// it, so that nobody knows whether the app has drift.
-var errTouched = errors.New("the app has another operation since its machine was asked about it, and nothing changed")
-
 // changeApp starts an operation with an action on an app that exists. The audit log has
 // it under the name audited. What start returns can also be an operation that ended, or
 // one that its machine began before, and that someone now asked something of.
 func (m *Manager) changeApp(ctx context.Context, by access.Identity, action app.Action, audited, project, name string, start starting) (StartedChange, error) {
-	for range attempts {
-		// Asking takes a while, so it comes before the transaction. Whoever asks for the
-		// change can read the app, or is refused below.
-		asked, err := m.withStates(ctx, func() ([]store.App, error) { return m.control.View(by).AppsNamed(ctx, project, name) })
-		if err != nil {
-			return StartedChange{}, err
-		}
-		var seen App // the zero one if there is none
-		if len(asked) > 0 {
-			seen = asked[0]
-		}
-		started, err := m.startAsSeen(ctx, by, action, audited, project, name, &seen, start)
-		if !errors.Is(err, errTouched) {
-			return started, err
-		}
+	// Asking takes a while, so it comes before the transaction. Whoever asks for the
+	// change can read the app, or is refused below.
+	stored, err := m.control.View(by).AppsNamed(ctx, project, name)
+	if err != nil {
+		return StartedChange{}, err
 	}
-	return m.startAsSeen(ctx, by, action, audited, project, name, nil, start)
-}
-
-// startAsSeen does what changeApp does, for an app as its machine just said that it is. It
-// returns errTouched if Nori did something to the app since. Without what the machine
-// said, only the machine finds out whether the app has drift, before it begins.
-func (m *Manager) startAsSeen(ctx context.Context, by access.Identity, action app.Action, audited, project, name string, seen *App, start starting) (StartedChange, error) {
+	var seen App // the zero one if there is none
+	if asked := m.askForStates(ctx, stored); len(asked) > 0 {
+		seen = asked[0]
+	}
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
 		return StartedChange{}, err
@@ -725,16 +708,14 @@ func (m *Manager) startAsSeen(ctx context.Context, by access.Identity, action ap
 		}
 		isNew := started.ID != found.LastOperation // otherwise, it runs a job that someone stopped now
 		var drift []app.Drift
-		if seen != nil && isNew {
-			if !isUntouched(seen.App, found) {
-				return StartedChange{}, errTouched // which undoes the operation, as each error below does
-			}
+		if isNew && isUntouched(seen.App, found) { // otherwise, only the machine finds out, before it begins
 			drift = seen.Drift
 		}
 		// Nori has nothing to do to stop a job that it does not run, but someone else can
 		// have started the job.
 		didNothing := !started.EndedAt.IsZero()
 		if started.Action.NeedsNoDrift() && len(drift) > 0 && (!didNothing || action == app.Stop) {
+			// This undoes the operation, as each error below does.
 			return StartedChange{}, access.RefusedError{Reason: DriftError{app.DriftError{Drift: drift}, app.FullName(project, name)}}
 		}
 		if didNothing {

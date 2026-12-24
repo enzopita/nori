@@ -111,24 +111,12 @@ type StartedReplacement struct {
 // Nori recorded it, and a ValueForAppError if the value is too large for one. The audit log
 // has what was accepted or denied.
 func (m *Manager) ReplaceSecret(ctx context.Context, by access.Identity, project, name string, wanted Replacement) (StartedReplacement, error) {
-	for range attempts {
-		// As in changeApp, asking the machines comes before the transaction.
-		seen, err := m.withStates(ctx, func() ([]store.App, error) { return m.control.View(by).AppsUsing(ctx, project, name) })
-		if err != nil {
-			return StartedReplacement{}, err
-		}
-		started, err := m.replaceAsSeen(ctx, by, project, name, wanted, seen)
-		if !errors.Is(err, errTouched) {
-			return started, err
-		}
+	// As in changeApp, asking the machines comes before the transaction.
+	stored, err := m.control.View(by).AppsUsing(ctx, project, name)
+	if err != nil {
+		return StartedReplacement{}, err
 	}
-	return m.replaceAsSeen(ctx, by, project, name, wanted, nil)
-}
-
-// replaceAsSeen does what ReplaceSecret does, for apps as their machines just said that
-// they are. It returns errTouched if Nori did something to one since. Without what the
-// machines said, only they find out whether an app has drift, before they begin.
-func (m *Manager) replaceAsSeen(ctx context.Context, by access.Identity, project, name string, wanted Replacement, seen []App) (StartedReplacement, error) {
+	seen := m.askForStates(ctx, stored)
 	machines, err := m.control.Machines(ctx)
 	if err != nil {
 		return StartedReplacement{}, err
@@ -205,16 +193,13 @@ func refuseReplacement(ctx context.Context, change *store.ProjectChange, secret 
 	if offline := offlineOf(users); len(offline) > 0 && !wanted.SkipOffline {
 		return access.RefusedError{Reason: UsersOfflineError{offline}}
 	}
-	if seen == nil {
-		return nil
-	}
 	for i := range users {
 		if !users[i].Online || users[i].RunsJob() {
 			continue
 		}
 		asked := slices.IndexFunc(seen, func(a App) bool { return a.ID == users[i].ID })
 		if asked < 0 || !isUntouched(seen[asked].App, users[i].App) {
-			return errTouched
+			continue // only its machine finds out whether it has drift, before it begins
 		}
 		if drift := seen[asked].Drift; len(drift) > 0 {
 			return access.RefusedError{Reason: DriftError{app.DriftError{Drift: drift}, users[i].FullName()}}
