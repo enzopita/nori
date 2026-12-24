@@ -1,6 +1,7 @@
 package test
 
 import (
+	"crypto/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +27,7 @@ func TestPodmanRemovedProjectLeavesNothing(t *testing.T) {
 	counts := registry.push("2", appImage{command: []string{"count", "/data"}, volume: "/data"})
 	web := admin.createdApp("blog/web", "--image", image, "--variable", "A=\uffff") // which needs a secret of Podman
 	db := admin.createdApp("blog/db", "--image", counts, "--volume", "more:/more")
-	admin.createSecret("blog/KEY", secretValue)
+	admin.createSecret("blog/KEY", rand.Text()) // its own, because other tests look for theirs in the arguments of every program
 	job := admin.createdApp("blog/migrate", "--job", "--image", image, "-e", "EXPECTED="+asSecret("KEY"), "--", "same", asSecret("KEY"))
 	exposesSecrets(t, job.ID)
 	other := admin.createdApp("shop/db", "--image", counts)
