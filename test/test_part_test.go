@@ -32,7 +32,7 @@ cd "$(dirname "$0")" || exit
 case "$*" in
 "test -list "*" ./...") cat listed; exit "$(cat code)" ;;
 "test -list "*" ./test") grep '^TestPodman' listed; exit "$(cat code)" ;;
-"test -count=1 -timeout 20m -run "*" ./...") echo "$6" >ran ;;
+"test -count=1 -timeout 20m -run "*" -parallel 8 ./...") echo "$6" >ran ;;
 "test -count=1 -timeout 20m -run "*" -v -parallel 8 -skip TestPodmanAlone ./test") echo "$6" >ran ;;
 *) echo "the stand-in for go does not know: $*" >&2; exit 64 ;;
 esac
@@ -61,7 +61,7 @@ func (g *goWithTests) runPart(args ...string) (result, *regexp.Regexp) {
 	ctx, cancel := context.WithTimeout(g.t.Context(), patience)
 	defer cancel()
 	command := exec.CommandContext(ctx, "../scripts/test-part.sh", args...)
-	command.Env = append(os.Environ(), "PATH="+g.dir+":"+os.Getenv("PATH"), "NORI_TEST_PODMAN=")
+	command.Env = append(os.Environ(), "PATH="+g.dir+":"+os.Getenv("PATH"), "NORI_TEST_PODMAN=", "NORI_TEST_RACE=")
 	command.Env = append(command.Env, g.env...)
 	ran := filepath.Join(g.dir, "ran")
 	r := runToEnd(ctx, g.t, command)

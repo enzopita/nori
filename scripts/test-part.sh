@@ -20,11 +20,13 @@ done
 [ "$part" -le "$parts" ] || fail "there is no part $part of $parts"
 shift 2
 
+# They mostly wait, so more of them run at the same time than there are processors. With the
+# race detector, they need the processors.
+[ -n "${NORI_TEST_RACE:-}" ] || set -- -parallel 8 "$@"
 names='^(Test|Fuzz|Example)' packages=./...
 if [ -n "${NORI_TEST_PODMAN:-}" ]; then
   names='^TestPodman' packages=./test
-  # They mostly wait, so more of them run at the same time than there are processors.
-  set -- -v -parallel 8 "$@"
+  set -- -v "$@"
 fi
 
 listed=$(go test -list "$names" "$packages") || fail "go cannot list the tests: $listed"
