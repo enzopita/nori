@@ -117,24 +117,8 @@ func (v View) InProject[T any](ctx context.Context, name string, read func(View,
 
 // Projects returns every project that is covered and was not removed, by name.
 func (v View) Projects(ctx context.Context) ([]Project, error) {
-	rows, err := v.db.QueryContext(ctx, `SELECT `+projectColumns+` FROM projects
+	return collect(ctx, v.db, scanProject, `SELECT `+projectColumns+` FROM projects
 		WHERE removed_at IS NULL AND `+coveredByToken+` ORDER BY name`, v.by)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var projects []Project
-	for rows.Next() {
-		project, err := scanProject(rows.Scan)
-		if err != nil {
-			return nil, err
-		}
-		projects = append(projects, project)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return projects, nil
 }
 
 // Project returns the project with a name. It returns ErrProjectNotFound if no project
@@ -152,9 +136,9 @@ type querier interface {
 // findProject returns the project with a name if the access token with the id by
 // covers it, or ErrProjectNotFound.
 func findProject(ctx context.Context, db querier, by int64, name string) (Project, error) {
-	project, err := scanProject(db.QueryRowContext(ctx, `SELECT `+projectColumns+` FROM projects
-		WHERE name = ?2 AND removed_at IS NULL AND `+coveredByToken, by, name).Scan)
-	if errors.Is(err, sql.ErrNoRows) {
+	project, err := first(collect(ctx, db, scanProject, `SELECT `+projectColumns+` FROM projects
+		WHERE name = ?2 AND removed_at IS NULL AND `+coveredByToken, by, name))
+	if errors.Is(err, ErrNotFound) {
 		return Project{}, ErrProjectNotFound
 	}
 	return project, err

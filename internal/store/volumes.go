@@ -85,19 +85,18 @@ const (
 	volumeTables = `volumes JOIN projects ON projects.id = volumes.project_id JOIN machines ON machines.id = volumes.machine_id`
 )
 
-func scanVolume(scan func(...any) error) (Volume, error) {
-	var v Volume
+func scanVolume(v *Volume, scan scanFunc) error {
 	var apps string
 	var last sql.NullString // missing if no app ever used it
 	if err := scan(&v.ID, &v.Name, &v.Project.ID, &v.Project.Name, &v.Project.IDRange,
 		&v.Machine.Name, (*scannedFingerprint)(&v.Machine.Fingerprint), &v.Machine.Architecture, &apps, &last); err != nil {
-		return Volume{}, err
+		return err
 	}
 	if err := json.Unmarshal([]byte(apps), &v.Apps); err != nil {
-		return Volume{}, err
+		return err
 	}
 	if !last.Valid {
-		return v, nil
+		return nil
 	}
 	var use struct {
 		App   string `json:"app"`
@@ -105,12 +104,12 @@ func scanVolume(scan func(...any) error) (Volume, error) {
 		Until *int64 `json:"until"` // nil if an app still uses it
 	}
 	if err := json.Unmarshal([]byte(last.String), &use); err != nil {
-		return Volume{}, err
+		return err
 	}
 	if use.Until != nil {
 		v.LastUse = &VolumeUse{App: use.App, AppID: use.AppID, Until: time.Unix(*use.Until, 0).UTC()}
 	}
-	return v, nil
+	return nil
 }
 
 // Volumes returns every volume that is covered and was not deleted, by project and by
@@ -137,24 +136,8 @@ func findVolume(ctx context.Context, db querier, condition string, args ...any) 
 
 // volumes returns the ones that were not deleted, among those of a condition.
 func volumes(ctx context.Context, db querier, condition string, args ...any) ([]Volume, error) {
-	rows, err := db.QueryContext(ctx, `SELECT `+volumeColumns+` FROM `+volumeTables+`
+	return collect(ctx, db, scanVolume, `SELECT `+volumeColumns+` FROM `+volumeTables+`
 		WHERE volumes.removed_at IS NULL AND `+condition+` ORDER BY projects.name, volumes.name`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var found []Volume
-	for rows.Next() {
-		volume, err := scanVolume(rows.Scan)
-		if err != nil {
-			return nil, err
-		}
-		found = append(found, volume)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return found, nil
 }
 
 // VolumeElsewhereError means that a volume with the name is on another machine than
@@ -275,30 +258,17 @@ type volumeOfImage struct {
 // volumesOfImages returns the ones of an app that still exist, whatever image it has
 // now: the last one of each folder, of any revision.
 func (c *ProjectChange) volumesOfImages(ctx context.Context, appID string) ([]volumeOfImage, error) {
-	rows, err := c.tx.QueryContext(ctx, `SELECT volumes.id, volumes.name, operation_volumes.folder, coalesce(`+volumeDeleter+`, ''), max(revisions.number)
+	// SQLite takes the other columns from the row that has the max.
+	return collect(ctx, c.tx, func(volume *volumeOfImage, scan scanFunc) error {
+		volume.FromImage = true
+		var revision int64
+		return scan(&volume.ID, &volume.Name, &volume.Folder, &volume.deleter, &revision)
+	}, `SELECT volumes.id, volumes.name, operation_volumes.folder, coalesce(`+volumeDeleter+`, ''), max(revisions.number)
 		FROM revisions
 		JOIN operation_volumes ON operation_volumes.operation_id = revisions.operation_id
 		JOIN volumes ON volumes.id = operation_volumes.volume_id
 		WHERE revisions.app_id = ? AND operation_volumes.from_image AND volumes.removed_at IS NULL
-		GROUP BY operation_volumes.folder`, appID) // SQLite takes the other columns from the row that has the max
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var found []volumeOfImage
-	for rows.Next() {
-		var volume volumeOfImage
-		volume.FromImage = true
-		var revision int64
-		if err := rows.Scan(&volume.ID, &volume.Name, &volume.Folder, &volume.deleter, &revision); err != nil {
-			return nil, err
-		}
-		found = append(found, volume)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return found, nil
+		GROUP BY operation_volumes.folder`, appID)
 }
 
 // addVolume adds a volume to the project of an app, on the machine of that app.

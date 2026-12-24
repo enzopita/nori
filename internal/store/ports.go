@@ -29,25 +29,9 @@ var ErrNoFreePort = errors.New("no port is free")
 // PortsOfMachine returns the ports of the machine with this certificate that its apps
 // have, whether they run or not. It leaves out the ones of projects that are not covered.
 func (v View) PortsOfMachine(ctx context.Context, machine [sha256.Size]byte) ([]int, error) {
-	rows, err := v.db.QueryContext(ctx, `SELECT ports.port FROM ports JOIN apps ON apps.id = ports.app_id
+	return collect(ctx, v.db, onlyColumn[int], `SELECT ports.port FROM ports JOIN apps ON apps.id = ports.app_id
 		JOIN projects ON projects.id = apps.project_id
 		WHERE ports.machine_id = (SELECT id FROM machines WHERE fingerprint = ?2) AND `+coveredByToken, v.by, machine[:])
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ports []int
-	for rows.Next() {
-		var port int
-		if err := rows.Scan(&port); err != nil {
-			return nil, err
-		}
-		ports = append(ports, port)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return ports, nil
 }
 
 // ReservePorts gives the app of an operation that this change started the ports of its

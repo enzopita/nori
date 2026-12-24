@@ -173,30 +173,21 @@ func operationsInOutline(ctx context.Context, db querier, condition string, args
 }
 
 func operationsWithoutParts(ctx context.Context, db querier, condition string, args ...any) ([]Operation, error) {
-	rows, err := db.QueryContext(ctx, `SELECT `+operationColumns+` FROM `+operationTables+` WHERE `+condition+
-		` ORDER BY operations.created_at, machines.name, apps.name, operations.id`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var found []Operation
-	for rows.Next() {
-		var o Operation
+	return collect(ctx, db, func(o *Operation, scan scanFunc) error {
 		var outline, steps, volumes, removes, images, withoutPart string
 		var createdAt int64
 		var endedAt, backTo sql.NullInt64
 		var oldImage sql.NullString
 		var oldLacksCheck bool
-		o.App, err = scanApp(rows.Scan, &o.ID, &o.Action, &o.document, &outline, &steps, &o.Result, &o.Reason, &o.Unrestored, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
+		if err := scanApp(&o.App, scan, &o.ID, &o.Action, &o.document, &outline, &steps, &o.Result, &o.Reason, &o.Unrestored, &o.Allowed, &o.CancelRequested, &createdAt, &endedAt, &volumes, &o.Revision,
 			&o.Run, &o.RunsAnew, &o.StopRequested, &o.Deletes.ID, &o.Deletes.Name, &removes, &o.DeletesVolumes, &o.PartOf, &images,
-			&o.Replaces.ID, &o.Replaces.Name, &withoutPart, &backTo, &oldImage, &oldLacksCheck)
-		if err != nil {
-			return nil, err
+			&o.Replaces.ID, &o.Replaces.Name, &withoutPart, &backTo, &oldImage, &oldLacksCheck); err != nil {
+			return err
 		}
 		if err := errors.Join(json.Unmarshal([]byte(outline), &o.Document), json.Unmarshal([]byte(steps), &o.Steps),
 			json.Unmarshal([]byte(volumes), &o.Volumes), json.Unmarshal([]byte(removes), &o.Removes),
 			json.Unmarshal([]byte(images), &o.Images), json.Unmarshal([]byte(withoutPart), &o.WithoutPart)); err != nil {
-			return nil, fmt.Errorf("the operation %s is damaged: %w", o.ID, err)
+			return fmt.Errorf("the operation %s is damaged: %w", o.ID, err)
 		}
 		o.CreatedAt = time.Unix(createdAt, 0).UTC()
 		if endedAt.Valid {
@@ -205,12 +196,9 @@ func operationsWithoutParts(ctx context.Context, db querier, condition string, a
 		if backTo.Valid {
 			o.BackTo = &OldRevision{backTo.Int64, oldImage.String, oldLacksCheck}
 		}
-		found = append(found, o)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return found, nil
+		return nil
+	}, `SELECT `+operationColumns+` FROM `+operationTables+` WHERE `+condition+
+		` ORDER BY operations.created_at, machines.name, apps.name, operations.id`, args...)
 }
 
 func findOperation(ctx context.Context, db querier, condition string, args ...any) (Operation, error) {
@@ -219,18 +207,6 @@ func findOperation(ctx context.Context, db querier, condition string, args ...an
 
 func findOperationInOutline(ctx context.Context, db querier, condition string, args ...any) (Operation, error) {
 	return first(operationsInOutline(ctx, db, condition, args...))
-}
-
-// first returns the first one of what was found, or ErrNotFound if there is none.
-func first[T any](found []T, err error) (T, error) {
-	var none T
-	if err != nil {
-		return none, err
-	}
-	if len(found) == 0 {
-		return none, ErrNotFound
-	}
-	return found[0], nil
 }
 
 // Operation returns the operation with an ID, even if its app was removed. It

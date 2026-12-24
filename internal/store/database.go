@@ -152,3 +152,43 @@ func isInside() bool {
 	}
 	return false
 }
+
+// scanFunc reads the columns of a row.
+type scanFunc func(...any) error
+
+// collect returns what each row that a query finds has. The function that it gets fills one
+// from the columns of its row.
+func collect[T any](ctx context.Context, db querier, fill func(*T, scanFunc) error, query string, args ...any) ([]T, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var found []T
+	for rows.Next() {
+		var one T
+		if err := fill(&one, rows.Scan); err != nil {
+			return nil, err
+		}
+		found = append(found, one)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
+}
+
+// onlyColumn fills a value from a row that has nothing else.
+func onlyColumn[T any](value *T, scan scanFunc) error { return scan(value) }
+
+// first returns the first one of what was found, or ErrNotFound if there is none.
+func first[T any](found []T, err error) (T, error) {
+	var none T
+	if err != nil {
+		return none, err
+	}
+	if len(found) == 0 {
+		return none, ErrNotFound
+	}
+	return found[0], nil
+}

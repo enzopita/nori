@@ -63,31 +63,20 @@ func findSecret(ctx context.Context, db querier, condition string, args ...any) 
 }
 
 func secrets(ctx context.Context, db querier, condition string, args ...any) ([]Secret, error) {
-	rows, err := db.QueryContext(ctx, `SELECT secrets.id, secrets.name, secrets.changed_at, `+appsUsingIt+`, `+outdatedApps+`, secrets.version, `+replacer+`
-		FROM secrets JOIN projects ON projects.id = secrets.project_id
-		WHERE secrets.removed_at IS NULL AND `+condition+` ORDER BY secrets.name`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var found []Secret
-	for rows.Next() {
-		var secret Secret
+	return collect(ctx, db, func(secret *Secret, scan scanFunc) error {
 		var changedAt int64
 		var apps, outdated string
-		if err := rows.Scan(&secret.ID, &secret.Name, &changedAt, &apps, &outdated, &secret.Version, &secret.Replacer); err != nil {
-			return nil, err
+		if err := scan(&secret.ID, &secret.Name, &changedAt, &apps, &outdated, &secret.Version, &secret.Replacer); err != nil {
+			return err
 		}
 		if err := errors.Join(json.Unmarshal([]byte(apps), &secret.Apps), json.Unmarshal([]byte(outdated), &secret.Outdated)); err != nil {
-			return nil, err
+			return err
 		}
 		secret.ChangedAt = time.Unix(changedAt, 0).UTC()
-		found = append(found, secret)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return found, nil
+		return nil
+	}, `SELECT secrets.id, secrets.name, secrets.changed_at, `+appsUsingIt+`, `+outdatedApps+`, secrets.version, `+replacer+`
+		FROM secrets JOIN projects ON projects.id = secrets.project_id
+		WHERE secrets.removed_at IS NULL AND `+condition+` ORDER BY secrets.name`, args...)
 }
 
 // CreateSecret gives the project a new secret. It returns ErrNameTaken if another one

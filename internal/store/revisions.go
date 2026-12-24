@@ -44,7 +44,15 @@ type RevisionSecret struct {
 // the audit log has only the whole one, such as the import that created an app. The condition
 // on its ID lets the database use the index.
 func revisions(ctx context.Context, db querier, condition string, args ...any) ([]MadeRevision, error) {
-	rows, err := db.QueryContext(ctx, `SELECT revisions.number, revisions.image, revisions.tried_at IS NOT NULL, revisions.ready,
+	return collect(ctx, db, func(r *MadeRevision, scan scanFunc) error {
+		var createdAt int64
+		if err := scan(&r.Number, &r.Image, &r.Tried, &r.Ready, &r.Operation, &createdAt, &r.Action, &r.BackTo,
+			&r.User, &r.AccessTokenName); err != nil {
+			return err
+		}
+		r.CreatedAt = time.Unix(createdAt, 0).UTC()
+		return nil
+	}, `SELECT revisions.number, revisions.image, revisions.tried_at IS NOT NULL, revisions.ready,
 			revisions.operation_id, revisions.created_at, operations.action, coalesce(operations.back_to, 0),
 			audit_log.user_name, audit_log.access_token_name
 		FROM revisions
@@ -53,25 +61,6 @@ func revisions(ctx context.Context, db querier, condition string, args ...any) (
 		JOIN operations ON operations.id = revisions.operation_id
 		JOIN audit_log ON audit_log.id = (SELECT min(id) FROM audit_log WHERE operation_id = coalesce(operations.part_of, operations.id) AND operation_id <> '')
 		WHERE `+condition+` ORDER BY revisions.number`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var found []MadeRevision
-	for rows.Next() {
-		var r MadeRevision
-		var createdAt int64
-		if err := rows.Scan(&r.Number, &r.Image, &r.Tried, &r.Ready, &r.Operation, &createdAt, &r.Action, &r.BackTo,
-			&r.User, &r.AccessTokenName); err != nil {
-			return nil, err
-		}
-		r.CreatedAt = time.Unix(createdAt, 0).UTC()
-		found = append(found, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return found, nil
 }
 
 // wholeRevision returns the revision with a number of the app with an ID, if a
@@ -102,49 +91,21 @@ func wholeRevision(ctx context.Context, db querier, condition string, value any,
 // volumesOfRevision returns the volumes of the revision that an operation made, by
 // folder.
 func volumesOfRevision(ctx context.Context, db querier, operation string) ([]RevisionVolume, error) {
-	rows, err := db.QueryContext(ctx, `SELECT volumes.id, volumes.name, operation_volumes.folder, operation_volumes.created, operation_volumes.from_image,
+	return collect(ctx, db, func(v *RevisionVolume, scan scanFunc) error {
+		return scan(&v.ID, &v.Name, &v.Folder, &v.Created, &v.FromImage, &v.Deleted)
+	}, `SELECT volumes.id, volumes.name, operation_volumes.folder, operation_volumes.created, operation_volumes.from_image,
 			volumes.removed_at IS NOT NULL
 		FROM operation_volumes JOIN volumes ON volumes.id = operation_volumes.volume_id
 		WHERE operation_volumes.operation_id = ? ORDER BY operation_volumes.folder`, operation)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var found []RevisionVolume
-	for rows.Next() {
-		var v RevisionVolume
-		if err := rows.Scan(&v.ID, &v.Name, &v.Folder, &v.Created, &v.FromImage, &v.Deleted); err != nil {
-			return nil, err
-		}
-		found = append(found, v)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return found, nil
 }
 
 // secretsOfRevision returns the secrets of the revision that an operation made, by name.
 func secretsOfRevision(ctx context.Context, db querier, operation string) ([]RevisionSecret, error) {
-	rows, err := db.QueryContext(ctx, `SELECT secrets.id, secrets.name, secrets.removed_at IS NOT NULL
+	return collect(ctx, db, func(s *RevisionSecret, scan scanFunc) error {
+		return scan(&s.ID, &s.Name, &s.Deleted)
+	}, `SELECT secrets.id, secrets.name, secrets.removed_at IS NOT NULL
 		FROM operation_secrets JOIN secrets ON secrets.id = operation_secrets.secret_id
 		WHERE operation_secrets.operation_id = ? ORDER BY secrets.name`, operation)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var found []RevisionSecret
-	for rows.Next() {
-		var s RevisionSecret
-		if err := rows.Scan(&s.ID, &s.Name, &s.Deleted); err != nil {
-			return nil, err
-		}
-		found = append(found, s)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return found, nil
 }
 
 // Revisions returns every revision of the app with an ID, by number, if its project is

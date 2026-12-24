@@ -36,16 +36,15 @@ const projectColumns = `projects.id, projects.name, iif(` + coversInstallation +
 		WHERE apps.project_id = projects.id AND apps.removed_at IS NULL),
 	coalesce(` + projectRemover + `, ''), coalesce(` + projectImporter + `, ''), ` + projectPartlyRemoved
 
-func scanProject(scan func(...any) error) (Project, error) {
-	var project Project
+func scanProject(project *Project, scan scanFunc) error {
 	var apps, machines string
 	if err := scan(&project.ID, &project.Name, &project.IDRange, &apps, &machines, &project.Remover, &project.Importer, &project.PartlyRemoved); err != nil {
-		return Project{}, err
+		return err
 	}
 	if err := errors.Join(json.Unmarshal([]byte(apps), &project.Apps), json.Unmarshal([]byte(machines), &project.Machines)); err != nil {
-		return Project{}, err
+		return err
 	}
-	return project, nil
+	return nil
 }
 
 // ErrNoIDRange means that every range of user IDs belongs to a project.
