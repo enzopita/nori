@@ -88,11 +88,13 @@ func TestOperationEndsBeforeItStopsTheAppIfPodmanDoesNotAnswer(t *testing.T) {
 		"which networks there are":       {`network\ ls\ *`, "apply", endsUnanswered},
 		"which volumes there are":        {`volume\ ls\ *`, "apply", endsUnanswered},
 		"in which folder it has volumes": {`info\ --format\ \{\{.Store.VolumePath\}\}`, "apply", "cannot find out where Podman keeps the volumes: " + endsUnanswered},
+		"what it can limit":              {`info\ --format\ json`, "change", "cannot find out which limits the machine can apply: " + endsUnanswered},
+		"in which folder it has images":  {`info\ --format\ \{\{.Store.GraphRoot\}\}*`, "change", "cannot write the images of Podman to the disk: " + endsUnanswered},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, admin, web := startServerWithMachine(t)
-			created := admin.createdApp("blog/web", "--volume", "data:/data")
+			created := admin.createdApp("blog/web", "--volume", "data:/data", "--cpus", "1")
 			unit := web.unitOfApp(created.ID)
 			repair := web.breaksPodmanFor(test.unanswered, hangs)
 

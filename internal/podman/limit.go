@@ -33,7 +33,10 @@ func checkControllers(ctx context.Context, d app.Document) error {
 			Controllers []string `json:"cgroupControllers"`
 		} `json:"host"`
 	}
-	if err := list(ctx, &info, "info", "--format", "json"); err != nil {
+	err := answeredSoon(ctx, func(ctx context.Context) error {
+		return list(ctx, &info, "info", "--format", "json")
+	})
+	if err != nil {
 		return fmt.Errorf("cannot find out which limits the machine can apply: %w", err)
 	}
 	for _, limit := range []struct {

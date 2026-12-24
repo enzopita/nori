@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/enzopita/nori/internal/app"
@@ -522,11 +523,14 @@ func (c *OperationChange) Explain(ctx context.Context, reason string) error {
 }
 
 // Begin records which steps the operation began until now. It keeps the ones that it
-// has, and when they began.
+// has, and when they began, and adds the others after them. An operation begins each step
+// once, but an agent from a backup can begin with another one than before.
 func (c *OperationChange) Begin(ctx context.Context, steps []app.Step) error {
 	all := c.Operation.Steps
-	for _, step := range steps[min(len(all), len(steps)):] {
-		all = append(all, BegunStep{step, time.Now().Unix()})
+	for _, step := range steps {
+		if !slices.ContainsFunc(all, func(begun BegunStep) bool { return begun.Step == step }) {
+			all = append(all, BegunStep{step, time.Now().Unix()})
+		}
 	}
 	written, err := json.Marshal(all)
 	if err != nil {
