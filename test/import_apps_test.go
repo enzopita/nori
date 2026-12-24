@@ -348,7 +348,7 @@ func (i *plannedImport) checkKeyIsOf(imported, begunWith []byte) {
 		if err := os.WriteFile(i.path, content, 0o600); err != nil {
 			i.t.Fatal(err)
 		}
-		return i.admin.nori("", "import", i.path, "--no-wait", "--json", "--request-key", "key-1")
+		return i.admin.nori("", append([]string{"import", i.path, "--no-wait", "--json", "--request-key", "key-1"}, i.args...)...)
 	}
 	checkFailureSays(i.t, repeats(begunWith), "request-key-reused", "")
 	again := repeats(imported)
@@ -401,6 +401,27 @@ func TestRequestKeyIsOfTheFilesAfterThePersonTypedTheValues(t *testing.T) {
 		t.Fatalf("import exited with %d: %s", code, term.screen.String())
 	}
 	i.checkKeyIsOf(i.content(), begunWith)
+}
+
+func TestRequestKeyIsOfTheFilesThatTheServerGot(t *testing.T) {
+	t.Parallel()
+	s, _, web := startServerWithMachine(t)
+	i := &plannedImport{t: t, admin: newComputer(t), web: web, args: []string{"--folder", "conf=files"}}
+	i.path = i.admin.writeCompose(
+		"services:\n  web:\n    image: nginx:1\n    volumes: [\"./${SITE_NAME}.conf:/etc/nginx/nginx.conf\", \"./conf:/etc/nginx/conf.d\"]\n",
+		map[string]string{"blog.conf": "events {}", "conf/a.conf": "# a", "conf/b/c.conf": "# c"})
+	imported := i.content()
+	connection := startRelay(t, s, func() { i.replaces("compose.yaml", "nginx:1", "nginx:2") })
+	i.admin.signInAt(connection.address, s.token())
+
+	term := i.admin.openTerminal(append([]string{"import", i.path, "--yes", "--no-wait", "--request-key", "key-1"}, i.args...)...)
+	term.waitFor("SITE_NAME (web): ")
+	connection.armed.Store(true) // so the file changes once nori sent it with the value, to get the plan
+	term.typeKeys("blog\r")
+	if code := term.exitCode(); code != 0 {
+		t.Fatalf("import exited with %d: %s", code, term.screen.String())
+	}
+	i.checkKeyIsOf(imported, i.content())
 }
 
 func TestOnlyTheServerCanMakeTheMarkOfAPlan(t *testing.T) {

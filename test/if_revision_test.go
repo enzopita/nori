@@ -70,8 +70,8 @@ func TestAppChangesAtTheRevisionThatSomeoneRead(t *testing.T) {
 	}
 }
 
-// relay stands between a computer and a server. Once it is armed, it runs a function between
-// the first request of a command, which reads the app, and the next one.
+// relay stands between a computer and a server. Once it is armed, it runs a function before
+// the server gets the next request of a command, unless that is the first one of the command.
 type relay struct {
 	address string
 	armed   atomic.Bool
@@ -120,7 +120,7 @@ func (r *relay) connect(client net.Conn, address string, between func()) {
 		if header[0] == encrypted {
 			sent++
 		}
-		if sent == 3 && r.armed.CompareAndSwap(true, false) {
+		if sent >= 3 && r.armed.CompareAndSwap(true, false) {
 			between()
 		}
 		if _, err := server.Write(append(slices.Clone(header), record...)); err != nil {
