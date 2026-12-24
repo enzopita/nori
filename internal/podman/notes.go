@@ -22,6 +22,11 @@ type Notes interface {
 	// operation has to start nothing else, it fails with ErrNeverStarted, and the container
 	// must not start. It does nothing if the operation did that before.
 	Start(boot string) error
+	// Stuck says to whoever looks at the operation why it does not go on now, until it writes
+	// something new down. It returns since when the operation does not.
+	Stuck(reason string) time.Time
+	// GoesOn takes back what Stuck said, although the operation has nothing new to write down.
+	GoesOn()
 	// Stopped is closed once someone stops the job that the operation runs, or cancels the
 	// import that it is a part of, so that it has to start nothing else.
 	Stopped() <-chan struct{}

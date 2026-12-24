@@ -12,13 +12,14 @@ import (
 	"github.com/enzopita/nori/internal/app"
 )
 
-// waitUntilReady waits until an app that systemd started is ready, or returns why it is
+// waitUntilReady waits until the app that systemd started is ready, or returns why it is
 // not: its health check passed or, without one, it ran for long enough in a row. The app
 // can end meanwhile, and systemd starts it again: the limit includes those attempts and
 // the waits between them. It counts since the end of the first attempt to start the
 // container, which has startLimit of its own. An empty timeout is the one of an app whose
 // document has none.
-func waitUntilReady(ctx context.Context, appID, timeout string, since time.Time) error {
+func (o *operation) waitUntilReady(ctx context.Context, timeout string, since time.Time) error {
+	appID := o.order.App.ID
 	ready, err := time.ParseDuration(readyTime)
 	if err != nil {
 		return err
@@ -40,6 +41,9 @@ func waitUntilReady(ctx context.Context, appID, timeout string, since time.Time)
 		}
 		if now.phase == ended {
 			return answerError{fmt.Errorf("the container does not start. %s", whereToLook(appID))}
+		}
+		if time.Now().Before(check.deadline) { // otherwise, this looks only once, which can fail each time
+			o.notes.GoesOn()
 		}
 		if now.phase == waiting {
 			exitCode = lastExitCode(exitCode, now.exitCode) // systemd forgets it with the next attempt

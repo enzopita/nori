@@ -25,7 +25,8 @@ func (c *computer) jobNow() app {
 // ended waits until an operation ends, and returns it.
 func (c *computer) ended(id string) appOperation {
 	c.t.Helper()
-	waitUntil(c.t, "the operation ends", func() bool { return c.operation(id).EndedAt != "" })
+	// One that is stuck, also while a change goes back, ends only once its time is over.
+	waitAtMost(c.t, 2*stuckLimit+patience, "the operation ends", func() bool { return c.operation(id).EndedAt != "" })
 	return c.operation(id)
 }
 

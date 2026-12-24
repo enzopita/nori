@@ -50,6 +50,9 @@ var (
 	// files of the image for the user IDs of the project, which takes minutes for a large
 	// image on a slow disk.
 	startLimit = "15m"
+	// stuckLimit is how long an operation tries again that cannot go on, since the last time
+	// that it wrote something new down.
+	stuckLimit = "15m"
 	// readyLimit is how long an app has to become ready, since the end of its first start,
 	// if its document does not say it.
 	readyLimit = "2m"
@@ -65,17 +68,13 @@ const checkInterval = 500 * time.Millisecond
 // operation, so that nobody knows how it would have ended.
 var ErrInterrupted = errors.New("nori or the machine is stopping, or someone cancelled the operation")
 
-// StuckError means that an operation goes on after an interruption, and could not ask or do
-// something now. It can have stopped the app, which nothing else starts again. So only an
-// answerError ends it, and otherwise it begins again from its notes a while later.
-type StuckError struct {
-	Reason string // for a person
-	err    error
-}
+// stuckError means that an operation could not ask or do something now, and begins again from
+// its notes a while later, as interruptionBy says.
+type stuckError struct{ error }
 
-func (e StuckError) Error() string { return "cannot go on now: " + e.err.Error() }
+func (e stuckError) Error() string { return "cannot go on now: " + e.error.Error() }
 
-func (e StuckError) Unwrap() error { return e.err }
+func (e stuckError) Unwrap() error { return e.error }
 
 // operation is an order that this machine carries out, with what that needs besides it.
 type operation struct {
@@ -87,8 +86,8 @@ type operation struct {
 }
 
 // CarryOut does what an order says, which was checked. It fails only if something
-// interrupted it, or with a StuckError. Doing the same order again then goes on from what the
-// notes say, or from the beginning if that changes nothing. It leaves nothing of what is
+// interrupted it, or keeps it from going on now. Doing the same order again then goes on from
+// what the notes say, or from the beginning if that changes nothing. It leaves nothing of what is
 // confidential, which the order needs only to begin.
 func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (app.Outcome, error) {
 	made, err := notes.Made()
@@ -266,14 +265,27 @@ func (o *operation) outcomeOf(ctx context.Context, applied bool, err error) (app
 
 // interruptionBy returns why a failure does not say yet how the operation ends, or nil if it
 // does. Then the operation leaves everything as it is.
+//
+// An operation that goes on after an interruption can have stopped the app, which nothing else
+// starts again. So only an answerError ends it, until it was stuck for stuckLimit.
 func (o *operation) interruptionBy(ctx context.Context, failure error) error {
 	if interrupted(ctx) {
 		return ErrInterrupted
 	}
+	if stuck, isStuck := errors.AsType[stuckError](failure); isStuck {
+		return stuck
+	}
 	if _, isAnswer := errors.AsType[answerError](failure); isAnswer || !o.goesOn {
 		return nil
 	}
-	return StuckError{app.Printable(reasonOf(ctx, failure)), failure}
+	limit, err := time.ParseDuration(stuckLimit)
+	if err != nil {
+		return err
+	}
+	if since := o.notes.Stuck(app.Printable(reasonOf(ctx, failure))); time.Since(since) >= limit {
+		return nil
+	}
+	return stuckError{failure}
 }
 
 // interrupted reports whether Nori or the machine is stopping, or someone cancelled the
@@ -870,7 +882,7 @@ func (o *operation) checkUntilReady(ctx context.Context, timeout string) error {
 	if err != nil {
 		return err
 	}
-	if err := waitUntilReady(ctx, o.order.App.ID, timeout, since); err != nil {
+	if err := o.waitUntilReady(ctx, timeout, since); err != nil {
 		return err
 	}
 	return o.staysFromNowOn()

@@ -236,7 +236,7 @@ func (o *operation) goBack(ctx context.Context, made Made) error {
 	if started.After(since) {
 		since = started
 	}
-	return waitUntilReady(ctx, o.order.App.ID, o.order.ReadyTimeout, since)
+	return o.waitUntilReady(ctx, o.order.ReadyTimeout, since)
 }
 
 // LeftBy reports whether the machine shows that an operation left its app without a

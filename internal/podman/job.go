@@ -123,10 +123,10 @@ func (o *operation) prepareRunAnew(ctx context.Context) error {
 		before, err = o.unitBefore()
 	}
 	if err != nil {
-		if o.interruptionBy(ctx, err) == nil {
-			err = withCleanup(err, clearAgain(ctx, o.order))
+		if interruption := o.interruptionBy(ctx, err); interruption != nil {
+			return interruption
 		}
-		return err
+		return withCleanup(err, clearAgain(ctx, o.order))
 	}
 	if _, err := o.replaceUnitOfJob(ctx, before, content, clearAgain); err != nil {
 		return err
@@ -180,8 +180,11 @@ func (o *operation) contentOfRunAnew(ctx context.Context) ([]byte, error) {
 // new one then, all of that stays. Whatever interrupts this leaves everything as it is.
 func (o *operation) replaceUnitOfJob(ctx context.Context, before string, content []byte, clean func(context.Context, app.Order) error) (isAsBefore bool, err error) {
 	err = writeUnit(ctx, o.order.App.ID, content)
-	if err == nil || o.interruptionBy(ctx, err) != nil {
-		return false, err
+	if err == nil {
+		return false, nil
+	}
+	if interruption := o.interruptionBy(ctx, err); interruption != nil {
+		return false, interruption
 	}
 	err = withCleanup(err, writeUnit(ctx, o.order.App.ID, []byte(before)))
 	if !hasUnit(o.order.App.ID, before) {

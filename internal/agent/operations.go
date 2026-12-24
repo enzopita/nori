@@ -51,9 +51,13 @@ type attempt struct {
 	awaits     bool
 	came       chan struct{}
 	credential *app.RegistryCredential
-	// stuck is why the operation does not go on now, which app.Progress has, or empty.
+	// stuck is why the operation does not go on now, which app.Progress has, or empty. It does
+	// not since the time in since, or that is zero.
 	stuck string
+	since time.Time
 }
+
+func (a *attempt) goesOn() { a.stuck, a.since = "", time.Time{} }
 
 // record is what the agent keeps of an operation.
 type record struct {
@@ -92,6 +96,12 @@ func (r *record) far() int {
 		}
 	}
 	return far
+}
+
+// wentOn reports whether the operation did something new since its record was as last. One that
+// tries again writes some things down again, which are the same.
+func (r *record) wentOn(last record) bool {
+	return r.Outcome != nil || len(r.Steps) != len(last.Steps) || !reflect.DeepEqual(r.Made, last.Made)
 }
 
 // isOld reports whether the machine shows that an operation did more than its record says.
@@ -628,14 +638,6 @@ func (o *operations) interrupt(asked record, tell func(*attempt)) error {
 	return nil
 }
 
-// explain keeps why an operation that this process carries out does not go on now, until the
-// operation writes something down again.
-func (o *operations) explain(id, reason string) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.working[id].stuck = reason
-}
-
 // finish carries an order out until it ends or is cancelled, and keeps how it ends. If
 // the agent stops first, the operation goes on when the server allows it again, or before
 // that as resume says.
@@ -644,9 +646,6 @@ func (o *operations) finish(ctx context.Context, order app.Order, confidential a
 	var outcome app.Outcome
 	ended := insist(ctx, order.Operation, func() (err error) {
 		outcome, err = o.carryOutOrUndo(ctx, order, confidential)
-		if stuck, ok := errors.AsType[podman.StuckError](err); ok {
-			o.explain(order.Operation, stuck.Reason)
-		}
 		return err
 	})
 	if ended {
@@ -791,14 +790,14 @@ func (o *operations) update(id string, do func(*record)) error {
 // matters: if something stops the agent between both, the record says more than the machine,
 // and not less. The caller holds the lock.
 func (o *operations) change(kept record, do func(*record)) error {
-	before := kept.far()
+	last, before := kept, kept.far()
 	do(&kept)
 	far := kept.far()
 	if err := o.write(kept); err != nil {
 		return err
 	}
-	if working, works := o.working[kept.Order.Operation]; works {
-		working.stuck = "" // it goes on
+	if working, works := o.working[kept.Order.Operation]; works && kept.wentOn(last) {
+		working.goesOn()
 	}
 	if far == before || !kept.Order.Action.KeepsApp() {
 		return nil
@@ -972,6 +971,23 @@ func (n notes) Start(boot string) error {
 		return podman.ErrNeverStarted
 	}
 	return err
+}
+
+func (n notes) Stuck(reason string) time.Time {
+	n.operations.mu.Lock()
+	defer n.operations.mu.Unlock()
+	working := n.operations.working[n.operation]
+	if working.since.IsZero() {
+		working.since = time.Now()
+	}
+	working.stuck = reason
+	return working.since
+}
+
+func (n notes) GoesOn() {
+	n.operations.mu.Lock()
+	defer n.operations.mu.Unlock()
+	n.operations.working[n.operation].goesOn()
 }
 
 func (n notes) Stopped() <-chan struct{} {

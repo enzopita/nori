@@ -3,6 +3,7 @@ package test
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // waitForReason waits until an operation says why it does not go on, and checks that it did
@@ -181,5 +182,54 @@ func TestAppThatDoesNotStopIsNotInTheWayOfOthers(t *testing.T) {
 	}
 	if now := i.admin.appNow(); len(now.Drift) != 0 {
 		t.Errorf("the app has the drift %+v, want none", now.Drift)
+	}
+}
+
+// Each time that it tries again, it writes down once more that it is too late to cancel, which
+// is not a step that goes on.
+func TestInterruptedChangeOfAStoppedAppEndsIfSystemdNeverReadsIt(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.hasEditableApp()
+	i.admin.changed("stop", "blog/web")
+	release := i.web.makesSystemd("reloads-held")
+	operation := readJSON[appOperation](i.admin, "app", "change", "blog/web", "-e", "B=1", "--no-wait").ID
+	waitUntil(t, "systemd reads the units", func() bool { return i.web.systemd().makesWait("reloads-held") })
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	i.web.makesSystemd("reloads-fail")
+	release()
+
+	i.web.startAgent("agent")
+	i.admin.waitForReason(operation, "Failed to reload daemon")
+	if o := i.admin.ended(operation); o.Result != "failed" {
+		t.Errorf("the operation has %s (%s), want failed", o.Result, o.Reason)
+	}
+}
+
+// The app takes long to become ready, and systemd does not say twice how it is. Nothing new is
+// written down in between.
+func TestOperationThatWentOnHasItsTimeAgain(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.hasEditableApp()
+	i.web.checksAppsWith("exit 1")
+	operation := readJSON[appOperation](i.admin, "app", "restart", "blog/web", "--no-wait").ID
+	i.web.waitForRecord(operation, `"tried"`)
+	kill(i.agent.cmd)
+	<-i.agent.exited
+	repair := i.web.makesSystemd("checks-fail")
+	i.web.startAgent("agent")
+	i.admin.waitForReason(operation, "Failed to get properties")
+	repair()
+	waitUntil(t, "the operation says nothing of that anymore", func() bool { return i.admin.operation(operation).Reason == "" })
+	time.Sleep(stuckLimit)
+
+	repair = i.web.makesSystemd("checks-fail")
+	i.admin.waitForReason(operation, "Failed to get properties")
+	i.web.checksAppsWith("")
+	repair()
+	if o := i.admin.ended(operation); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 	}
 }
