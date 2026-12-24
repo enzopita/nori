@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -54,34 +53,6 @@ func readFileOptions(text string, into *app.SecretFile) error {
 		if err != nil {
 			return usageError{fmt.Errorf("the %s of a file with a secret is a number, such as 999", name)}
 		}
-	}
-	return nil
-}
-
-// placeSecretFiles gives an app some files with secrets besides the ones that it had. One
-// takes the place of the file that the app had with its path.
-func placeSecretFiles(had, given []app.SecretFile) []app.SecretFile {
-	placed := slices.Clone(had)
-	for i, file := range given {
-		hasPath := func(other app.SecretFile) bool { return other.Path == file.Path }
-		at := slices.IndexFunc(had, hasPath)
-		if at < 0 || slices.ContainsFunc(given[:i], hasPath) { // the server refuses two that were given with one path
-			placed = append(placed, file)
-			continue
-		}
-		placed[at] = file
-	}
-	return placed
-}
-
-// removeSecretFiles takes the files with some paths out of a document.
-func removeSecretFiles(document *app.Document, paths []string) error {
-	for _, path := range paths {
-		at := slices.IndexFunc(document.SecretFiles, func(file app.SecretFile) bool { return file.Path == path })
-		if at < 0 {
-			return doesNotHave("remove-secret-file", "a file with a secret")
-		}
-		document.SecretFiles = slices.Delete(document.SecretFiles, at, at+1)
 	}
 	return nil
 }

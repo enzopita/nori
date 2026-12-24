@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"slices"
 	"strings"
 	"time"
 
@@ -114,32 +113,6 @@ func readVolumes(texts []string) ([]app.UsedVolume, error) {
 		volumes = append(volumes, app.UsedVolume{Name: name, Folder: cleanFolder(folder)})
 	}
 	return volumes, nil
-}
-
-// withVolumes adds volumes to the ones that an app has. One takes the place of the
-// volume that the app has in the same folder.
-func withVolumes(current, added []app.UsedVolume) []app.UsedVolume {
-	for i, volume := range current {
-		j := slices.IndexFunc(added, func(v app.UsedVolume) bool { return v.Folder == volume.Folder })
-		if j >= 0 {
-			current[i] = added[j]
-			added = slices.Delete(added, j, j+1)
-		}
-	}
-	return append(current, added...)
-}
-
-// withoutVolumes takes out the volumes that are in some folders of an app. The ones that
-// Nori gave it because of its image are not in its document, so they stay.
-func withoutVolumes(current []app.UsedVolume, folders []string) ([]app.UsedVolume, error) {
-	for _, folder := range folders {
-		i := slices.IndexFunc(current, func(v app.UsedVolume) bool { return v.Folder == cleanFolder(folder) })
-		if i < 0 {
-			return nil, usageError{errors.New("--remove-volume names a folder where the document of the app has no volume")}
-		}
-		current = slices.Delete(current, i, i+1)
-	}
-	return current, nil
 }
 
 // cleanFolder writes a folder as Docker does with /data/.

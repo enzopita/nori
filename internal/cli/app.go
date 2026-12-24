@@ -151,22 +151,22 @@ func (f *documentFlags) change(document *app.Document, words []string, configFil
 	if err != nil {
 		return err
 	}
-	document.Ports = withPorts(document.Ports, ports)
+	document.Ports = withAll(document.Ports, ports, portOf)
 	files, err := readSecretFiles(f.files)
 	if err != nil {
 		return err
 	}
-	document.SecretFiles = placeSecretFiles(document.SecretFiles, files)
+	document.SecretFiles = withAll(document.SecretFiles, files, pathOfSecret)
 	volumes, err := readVolumes(f.volumes)
 	if err != nil {
 		return err
 	}
-	document.Volumes = withVolumes(document.Volumes, volumes)
+	document.Volumes = withAll(document.Volumes, volumes, folderOfVolume)
 	dependencies, err := readDependencies(f.needs)
 	if err != nil {
 		return err
 	}
-	addDependencies(document, dependencies)
+	document.Dependencies = withAll(document.Dependencies, dependencies, awaitedApp)
 	if f.flags.Changed("ready-timeout") {
 		document.ReadyTimeout = f.timeout
 	}
@@ -184,7 +184,7 @@ func (f *documentFlags) change(document *app.Document, words []string, configFil
 
 func newAppChangeCommand() *cobra.Command {
 	var options documentFlags
-	var removed, removedFiles, closed, emptied, unneeded []string
+	var removed []string
 	var removals removalFlags
 	var run bool
 	var seen seenFlag
@@ -228,10 +228,6 @@ Ctrl+C stops only the watching: the operation goes on.`,
 	options.addTo(command)
 	command.Flags().StringArrayVar(&removed, "remove-variable", nil, "name of a variable that the app does not receive anymore (repeat it for each one)")
 	command.Flags().BoolVar(&run, "run", false, "also run the job once with the change")
-	command.Flags().StringArrayVar(&closed, "remove-port", nil, "port of the app that does not open on its machine anymore, such as 80 (repeat it for each one)")
-	command.Flags().StringArrayVar(&removedFiles, "remove-secret-file", nil, "path of a file with a secret that the app does not have anymore (repeat it for each one)")
-	command.Flags().StringArrayVar(&emptied, "remove-volume", nil, "folder of the app that is not in a volume anymore. The volume stays, with its data (repeat it for each one)")
-	command.Flags().StringArrayVar(&unneeded, "remove-dependency", nil, "other app that does not have to be ready before this one anymore (repeat it for each one)")
 	removals.addTo(command)
 	seen.addTo(command)
 	following.addTo(command)
@@ -250,18 +246,6 @@ Ctrl+C stops only the watching: the operation goes on.`,
 				return api.Operation{}, doesNotHave("remove-variable", "a variable")
 			}
 			delete(change.Document.Variables, variable)
-		}
-		if err := removeSecretFiles(&change.Document, removedFiles); err != nil {
-			return api.Operation{}, err
-		}
-		if change.Document.Ports, err = withoutPorts(change.Document.Ports, closed); err != nil {
-			return api.Operation{}, err
-		}
-		if change.Document.Volumes, err = withoutVolumes(change.Document.Volumes, emptied); err != nil {
-			return api.Operation{}, err
-		}
-		if err := removeDependencies(&change.Document, unneeded); err != nil {
-			return api.Operation{}, err
 		}
 		if err := removals.apply(&change.Document); err != nil {
 			return api.Operation{}, err

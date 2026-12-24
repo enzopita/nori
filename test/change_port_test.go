@@ -47,8 +47,8 @@ func TestPortIsRemovedAsTheAppHasIt(t *testing.T) { //nolint:tparallel // as bel
 	_, admin, _ := startServerWithMachine(t)
 	created := admin.createdApp("blog/web", "--port", "80")
 	for name, test := range map[string]struct{ port, says string }{ //nolint:paralleltest // the cases share a server
-		"that the app does not have": {"443", "the app does not open its port 443"},
-		"that is no number":          {"8080:80", "a port to remove is written as the app has it, such as 80"},
+		"that the app does not have": {"443", "--remove-port names a port that the app does not have. It is the one of the app, such as 80, and not the one of its machine"},
+		"that is no number":          {"8080:80", "--remove-port names a port that the app does not have. It is the one of the app, such as 80, and not the one of its machine"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			admin := admin.in(t)
