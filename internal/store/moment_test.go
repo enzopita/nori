@@ -64,14 +64,14 @@ func TestOperationIsReadTogetherWithItsParts(t *testing.T) {
 	readWhile(t, 100, func(int) error {
 		removal := current.Load()
 		if err := d.ChangeOperation(t.Context(), removal.Parts[0].ID, func(part *store.OperationChange) error {
-			if err := part.End(t.Context(), app.Failed, reason); err != nil {
+			if err := part.End(t.Context(), app.Outcome{Result: app.Failed, Reason: reason}); err != nil {
 				return err
 			}
 			whole, err := part.Whole(t.Context())
 			if err != nil {
 				return err
 			}
-			return whole.End(t.Context(), app.Failed, "on primary, "+reason)
+			return whole.End(t.Context(), app.Outcome{Result: app.Failed, Reason: "on primary, " + reason})
 		}); err != nil {
 			return err
 		}

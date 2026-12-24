@@ -170,10 +170,9 @@ func endImport(ctx context.Context, whole *store.OperationChange) error {
 		if err := whole.UndoImport(ctx); err != nil {
 			return err
 		}
-		return whole.End(ctx, download.Result, download.Reason)
+		return whole.End(ctx, app.Outcome{Result: download.Result, Reason: download.Reason})
 	case created:
-		outcome := outcomeOfImport(whole.Operation)
-		return whole.End(ctx, outcome.Result, outcome.Reason)
+		return whole.End(ctx, outcomeOfImport(whole.Operation))
 	case whole.Operation.CancelRequested && hasNothing(whole.Operation):
 		return forgetImport(ctx, whole) // which the machine heard too late
 	default:
@@ -194,7 +193,7 @@ func forgetImport(ctx context.Context, whole *store.OperationChange) error {
 	if err := whole.UndoImport(ctx); err != nil {
 		return err
 	}
-	return whole.End(ctx, app.Cancelled, "")
+	return whole.End(ctx, app.Outcome{Result: app.Cancelled})
 }
 
 // outcomeOfImport is how an import goes or ended, from how its parts did, as combined says
