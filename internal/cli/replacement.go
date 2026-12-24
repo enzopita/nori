@@ -39,7 +39,7 @@ others stay outdated.`,
 	}
 	command.Flags().BoolVar(&generate, "generate", false, "make a value of 32 letters and digits, instead of asking for one")
 	command.Flags().BoolVar(&show, "show", false, "print the value that --generate makes")
-	command.Flags().BoolVar(&skipOffline, "skip-offline", false, "leave the apps on machines that are not online with the value that they have")
+	command.Flags().BoolVar(&skipOffline, "skip-offline", false, "replace the secret although the apps on machines that are not online do not get the new value")
 	command.Flags().BoolVar(&yes, "yes", false, "replace the secret without asking")
 	following.addTo(command)
 	return changesWith(command, func(command *cobra.Command, args []string) (app.Hidden, error) {
@@ -101,7 +101,7 @@ func (r changeRun) replaceSecret(project string, name api.SecretName, replacemen
 // not online.
 func withSkipOffline(err error) error {
 	if refused, ok := errors.AsType[*api.Error](err); ok && refused.Code == "machine-offline" {
-		refused.Detail += ". To leave those apps with the value that they have, use --skip-offline"
+		refused.Detail += ". To give the new value only to the other apps, use --skip-offline"
 	}
 	return err
 }
@@ -117,7 +117,7 @@ func usersText(apps []api.SecretUser) string {
 		happens := "stopped, and gets the new value once it starts"
 		switch {
 		case !a.Online:
-			happens = "offline, and keeps the value from before until someone applies it again"
+			happens = "offline, and does not get the new value until someone applies it again"
 		case a.Running:
 			happens = "a job that runs now, which goes on with the value from before, and gets the new value the next time that it runs"
 		case a.Job:
@@ -189,7 +189,7 @@ func replacedText(o api.Operation) string {
 		case a.Unrestored:
 			happened = "outdated. Nobody knows which value it has until someone applies it again: " + applyCommand(o, a)
 		case a.Result == api.SecretOutdated:
-			happened = "outdated. It has the value from before until someone applies it again: " + applyCommand(o, a)
+			happened = "outdated. It did not get the new value. To give it that, apply it again: " + applyCommand(o, a)
 		case a.Result == api.SecretUnknown:
 			happened = "unknown. Nobody knows which value it has"
 		}

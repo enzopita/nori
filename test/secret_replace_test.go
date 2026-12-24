@@ -220,7 +220,7 @@ func TestCancelledReplacementStopsOnlyWhatDidNotBegin(t *testing.T) {
 	if r.exitCode != exitNotDone {
 		t.Errorf("operation watch exited with %d, want %d", r.exitCode, exitNotDone)
 	}
-	if want := "site on web: outdated. It has the value from before until someone applies it again: nori app apply blog/site"; !strings.Contains(r.stderr, want) {
+	if want := "site on web: outdated. It did not get the new value. To give it that, apply it again: nori app apply blog/site"; !strings.Contains(r.stderr, want) {
 		t.Errorf("operation watch printed %q, want it to say %q", r.stderr, want)
 	}
 
@@ -673,7 +673,7 @@ func TestAppsOfAnOfflineMachineAreOutdatedOnlyIfSomeoneSaysSo(t *testing.T) {
 	if r.exitCode != exitOffline {
 		t.Errorf("secret replace exited with %d, want %d", r.exitCode, exitOffline)
 	}
-	if want := "apps on db use the secret, and db is not online, so nothing changed. To leave those apps with the value that they have, use --skip-offline"; !strings.Contains(r.stderr, want) {
+	if want := "apps on db use the secret, and db is not online, so nothing changed. To give the new value only to the other apps, use --skip-offline"; !strings.Contains(r.stderr, want) {
 		t.Errorf("secret replace printed %q, want %q", r.stderr, want)
 	}
 	if got := web.valuesInPodman(); !slices.Equal(got, []string{secretValue}) {
@@ -682,7 +682,7 @@ func TestAppsOfAnOfflineMachineAreOutdatedOnlyIfSomeoneSaysSo(t *testing.T) {
 
 	r = admin.replaceSecret("PASSWORD", newSecretValue, "--skip-offline")
 	want := "Replaced the secret PASSWORD of the project blog:\n" +
-		"  api on db: outdated. It has the value from before until someone applies it again: nori app apply blog/api\n" +
+		"  api on db: outdated. It did not get the new value. To give it that, apply it again: nori app apply blog/api\n" +
 		"  web on web: updated, and running with the new value\n"
 	if r.exitCode != 0 {
 		t.Errorf("secret replace exited with %d: %s", r.exitCode, r.stderr)

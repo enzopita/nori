@@ -84,8 +84,8 @@ func (m *Manager) SecretUses(ctx context.Context, by access.Identity, project, n
 type Replacement struct {
 	Value app.Hidden
 	Seen  string // what SecretUses.Seen returned when they confirmed it
-	// SkipOffline says that the apps of machines that are not connected keep the value that
-	// they have, and that the others get the new one.
+	// SkipOffline says that the apps of machines that are not connected do not get the new
+	// value, and that the others do.
 	SkipOffline bool
 }
 
@@ -322,9 +322,9 @@ const (
 	SecretNotReady SecretResult = "not-ready"
 	// SecretPrepared means that the app gets the new value the next time that it starts.
 	SecretPrepared SecretResult = "prepared"
-	// SecretOutdated means that Nori did not confirm that the app has the new value, which it
-	// gets once it is applied again. Until then, it has the one from before, or, if it is
-	// Unrestored, nobody knows which one.
+	// SecretOutdated means that the app did not get the new value or, if it is Unrestored, that
+	// nobody knows whether it did. It gets that once it is applied again. This does not say
+	// which one it has until then: an earlier replacement can have left that uncertain too.
 	SecretOutdated SecretResult = "outdated"
 	// SecretUnknown means that nobody knows which value the app has.
 	SecretUnknown SecretResult = "unknown"

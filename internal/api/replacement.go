@@ -74,7 +74,7 @@ type SecretReplacement struct {
 	Value       app.Hidden `json:"value,omitempty" minLength:"1" maxLength:"262144" doc:"New value of the secret, which is a text of at most 256 KiB in UTF-8. The server encrypts it, and never shows it again. It is needed unless the server generates it"`
 	Generate    bool       `json:"generate,omitempty" doc:"Whether the server generates the value, of 32 letters and digits, instead of receiving one"`
 	Show        bool       `json:"show,omitempty" doc:"Whether the answer has the value that the server generated. Nothing shows it again"`
-	SkipOffline bool       `json:"skip_offline,omitempty" doc:"Whether the apps on machines that are not online keep the value that they have, until someone applies them again. Without it, the secret is not replaced if there is one"`
+	SkipOffline bool       `json:"skip_offline,omitempty" doc:"Whether to replace the secret although the apps on machines that are not online do not get the new value until someone applies them again. Without it, the secret is not replaced if there is one"`
 }
 
 // StartedReplacement describes the operation that replaces a secret.
@@ -111,7 +111,7 @@ type ReplacedApp struct {
 	App     AppName      `json:"app" doc:"Name of the app"`
 	AppID   AppID        `json:"app_id" doc:"ID of the app. Another app can have the name later"`
 	Machine MachineName  `json:"machine" doc:"Name of the machine of the app"`
-	Result  SecretResult `json:"result" doc:"With replacing, the machine did not end its part. With updated, the app runs with the new value. With not-ready, it has the new value, and did not become ready with it. With prepared, it gets the new value the next time that it starts. With outdated, Nori did not confirm that it has the new value, and applying it again gives it that one: until then, it has the value from before, unless it is unrestored. With unknown, nobody knows which value it has"`
+	Result  SecretResult `json:"result" doc:"With replacing, the machine did not end its part. With updated, the app runs with the new value. With not-ready, it has the new value, and did not become ready with it. With prepared, it gets the new value the next time that it starts. With outdated, it did not get the new value or, if it is unrestored, nobody knows whether it did, and applying it again gives it that one. With unknown, nobody knows which value it has"`
 	Reason  string       `json:"reason,omitempty" doc:"Why the app does not run with the new value, for a person"`
 	// Unrestored is only with SecretOutdated.
 	Unrestored bool `json:"unrestored,omitempty" doc:"Whether nobody knows which value an outdated app has, or whether it still runs, because its machine failed after it began to give it the new one, or because someone changed it there. Applying the app again gives it the new value"`

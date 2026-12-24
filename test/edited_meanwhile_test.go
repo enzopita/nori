@@ -189,7 +189,7 @@ func TestInterruptedReplacementKeepsWhatSomeoneChanged(t *testing.T) {
 
 // What Nori says of the value that an outdated app has.
 const (
-	saysOldValue = "web on web: outdated. It has the value from before until someone applies it again: nori app apply blog/web"
+	saysNotGiven = "web on web: outdated. It did not get the new value. To give it that, apply it again: nori app apply blog/web"
 	saysNoValue  = "web on web: outdated. Nobody knows which value it has until someone applies it again: nori app apply blog/web"
 )
 
@@ -299,9 +299,9 @@ func TestFailedReplacementNamesTheValueOnlyIfItIsSure(t *testing.T) {
 		"Podman does not list the networks": {
 			func(web *computer) func() {
 				return web.breaksPodmanFor(`network\ ls\ *`, failsWith("Error: database is locked", 125))
-			}, "database is locked", saysOldValue,
+			}, "database is locked", saysNotGiven,
 		},
-		"nobody can write the unit": {(*computer).keepsUnitsAsTheyAre, "permission denied", saysOldValue},
+		"nobody can write the unit": {(*computer).keepsUnitsAsTheyAre, "permission denied", saysNotGiven},
 		"systemd reads no unit": { // which is on the disk
 			func(web *computer) func() { return web.makesSystemd("reloads-fail") }, "Failed to reload daemon", saysNoValue,
 		},
@@ -331,6 +331,40 @@ func TestFailedReplacementNamesTheValueOnlyIfItIsSure(t *testing.T) {
 				t.Errorf("once it is applied again, the app receives %q, want the new value", got)
 			}
 		})
+	}
+}
+
+// Its machine has the unit of the first replacement, and the container from before that. So Nori
+// cannot say which value the app has when the second one leaves it out.
+func TestSkippedAppIsOnlySaidNotToGetTheNewValue(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	i.hasEditableApp()
+	repair := i.web.makesSystemd("reloads-fail")
+	first := i.admin.ended(i.admin.startsReplacement().ID)
+	repair()
+	i.admin.checkWatchSays(first.ID, saysNoValue)
+	i.agent.stop()
+	i.admin.waitForMachine("web", false)
+
+	term := i.admin.openTerminal("secret", "replace", "blog/PASSWORD", "--skip-offline")
+	term.waitFor("New value of the secret PASSWORD: ")
+	term.typeKeys("a third value\r")
+	term.waitFor("[y/N]")
+	if screen, want := term.screen.String(), "web on web: offline, and does not get the new value until someone applies it again"; !strings.Contains(screen, want) {
+		t.Errorf("the terminal shows:\n%s\nwant it to say %q", screen, want)
+	}
+	term.typeKeys("n\r")
+	term.exitCode()
+
+	var last appOperation
+	if r := i.admin.replaceSecret("PASSWORD", "a third value", "--skip-offline", "--json"); json.Unmarshal([]byte(r.stdout), &last) != nil {
+		t.Fatalf("secret replace printed %q: %s", r.stdout, r.stderr)
+	}
+	for _, command := range []string{"show", "watch"} {
+		if said := i.admin.nori("", "operation", command, last.ID).stdout; !strings.Contains(said, saysNotGiven) {
+			t.Errorf("operation %s prints:\n%s\nwant it to say %q", command, said, saysNotGiven)
+		}
 	}
 }
 

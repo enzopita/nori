@@ -313,8 +313,8 @@ func TestJobsOfAnOfflineMachineAreOutdatedUntilTheyAreApplied(t *testing.T) { //
 	}
 	r := admin.replaceSecret("PASSWORD", newSecretValue, "--skip-offline")
 	want := "Replaced the secret PASSWORD of the project blog:\n" +
-		"  busy on db: outdated. It has the value from before until someone applies it again: nori app apply blog/busy\n" +
-		"  idle on db: outdated. It has the value from before until someone applies it again: nori app apply blog/idle\n"
+		"  busy on db: outdated. It did not get the new value. To give it that, apply it again: nori app apply blog/busy\n" +
+		"  idle on db: outdated. It did not get the new value. To give it that, apply it again: nori app apply blog/idle\n"
 	if r.exitCode != 0 {
 		t.Errorf("secret replace exited with %d: %s", r.exitCode, r.stderr)
 	}

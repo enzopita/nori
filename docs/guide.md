@@ -470,7 +470,7 @@ The apps that run get a new container with the new value, each one after the [ot
 | `updated` | runs with the new value |
 | `prepared` | is stopped or a job, and gets the new value once it starts or runs |
 | `not-ready` | has the new value, and did not become ready with it. Its machine goes on starting it |
-| `outdated` | is not confirmed to have the new value. It has the one from before, or nobody knows, for example because someone [changed it by hand](#an-app-that-is-not-as-nori-recorded-it) |
+| `outdated` | did not get the new value, or nobody knows whether it did, for example because someone [changed it by hand](#an-app-that-is-not-as-nori-recorded-it) |
 | `unknown` | nobody knows which value it has, because its machine did not say how it ended |
 
 If an app did not become ready or did not receive the value, the command exits with 7. **Nothing is undone**, because the old password may not work anymore: the secret keeps the new value.

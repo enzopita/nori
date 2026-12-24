@@ -65,7 +65,7 @@ func TestCommandNeverCountsOnARefusalInsteadOfAsking(t *testing.T) {
 		"to replace a secret of an offline machine": {
 			offlineUser,
 			[]string{"secret", "replace", "blog/KEY", "--generate"},
-			"apps on db use the secret, and db is not online, so nothing changed. To leave those apps with the value that they have, use --skip-offline", exitOffline,
+			"apps on db use the secret, and db is not online, so nothing changed. To give the new value only to the other apps, use --skip-offline", exitOffline,
 		},
 		"to replace a secret that is being replaced": {
 			replacedSecret,
