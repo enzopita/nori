@@ -263,8 +263,10 @@ func TestAgentKeepsTheFirstOrderOfAnOperation(t *testing.T) {
 	}
 	other := validOrder
 	other.Document = &app.Document{Image: "nginx:1.30"}
-	if err := reopen(t, data).Accept(other); err == nil || !strings.Contains(err.Error(), "another order") {
-		t.Errorf("the answer to another order with the same ID is %v", err)
+	if err := reopen(t, data).Accept(other); err == nil {
+		t.Fatal("the agent accepts another order with the same ID")
+	} else if want := "another order"; !strings.Contains(err.Error(), want) {
+		t.Errorf("another order with the same ID is refused with %q, want it to say %q", err, want)
 	}
 }
 
@@ -366,7 +368,9 @@ func TestOperationWhoseRecordIsDamagedNeverBegins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if own, found := kept[validOrder.Operation]; !found || own.Allowed {
-		t.Errorf("the agent shows the server %+v, want the operation without its permission", kept)
+	if own, found := kept[validOrder.Operation]; !found {
+		t.Fatalf("the agent shows the server %+v, want the operation %s", kept, validOrder.Operation)
+	} else if own.Allowed {
+		t.Errorf("the agent shows the server the operation as %+v, want it without its permission", own)
 	}
 }

@@ -164,8 +164,10 @@ func TestPodmanDriftOfAnAppIsShownAndUndone(t *testing.T) { //nolint:tparallel /
 		if withoutSecrets(got) != withoutSecrets(unit) {
 			t.Errorf("the unit is\n%s\nwant the one from before:\n%s", got, unit)
 		}
-		if secrets := m.secretsOf(m.projects[0]); len(secrets) != 1 || !strings.Contains(got, "Secret="+secrets[0]+",") {
-			t.Errorf("the machine has the secrets %v, want only the one that the unit uses:\n%s", secrets, got)
+		if secrets := m.secretsOf(m.projects[0]); len(secrets) != 1 {
+			t.Fatalf("the machine has the secrets %v, want one", secrets)
+		} else if !strings.Contains(got, "Secret="+secrets[0]+",") {
+			t.Errorf("the machine has the secret %s, want the one that the unit uses:\n%s", secrets[0], got)
 		}
 	})
 }
@@ -181,8 +183,11 @@ func TestPodmanConfigFileThatSomeoneChangedIsDrift(t *testing.T) { //nolint:tpar
 	m.checkDrift(admin)
 
 	files, err := filepath.Glob(filepath.Join(m.filesOf(appPrefix+web.ID), "*", "1"))
-	if err != nil || len(files) != 1 {
-		t.Fatalf("the machine has the files %q (%v), want one", files, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("the machine has the files %q, want one", files)
 	}
 	for kind, command := range map[string][]string{ //nolint:paralleltest // the cases share a server
 		"file-changed": {"sed", "--in-place", "s/1/2/"},

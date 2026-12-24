@@ -320,8 +320,10 @@ func TestPodmanJournalSaysWhyAnAppWithASecretInItsHealthCheckDoesNotStart(t *tes
 		t.Error("the journal has the secret")
 	}
 	admin.changed("remove", "blog/web", "--yes")
-	if left, err := filepath.Glob(filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), name+"*")); err != nil || len(left) != 0 {
-		t.Errorf("without the app, the machine has %q (%v), want nothing", left, err)
+	if left, err := filepath.Glob(filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), name+"*")); err != nil {
+		t.Fatal(err)
+	} else if len(left) != 0 {
+		t.Errorf("without the app, the machine has %q, want nothing", left)
 	}
 	waitUntilForgotten(t, m.data)
 }
@@ -445,8 +447,11 @@ func TestPodmanLogsHaveNoSecretOfAHealthCheckThatFails(t *testing.T) { //nolint:
 	} {
 		answered := readAll(t, create(name, test))
 		var o appOperation
-		if err := json.Unmarshal([]byte(answered), &o); err != nil || o.AppID == "" {
-			t.Fatalf("the server answered %s (%v), want an operation", answered, err)
+		if err := json.Unmarshal([]byte(answered), &o); err != nil {
+			t.Fatalf("the server answered %s, want an operation: %v", answered, err)
+		}
+		if o.AppID == "" {
+			t.Fatalf("the server answered %s, want an operation of an app", answered)
 		}
 		exposesSecrets(t, o.AppID)
 		started[name] = o

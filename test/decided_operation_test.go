@@ -68,8 +68,11 @@ func TestAppThatBecameReadyIsNotJudgedAgain(t *testing.T) {
 				t.Errorf("the app had %d containers, want still %d", got, containers)
 			}
 			got := i.web.secretsOfPodman()
-			if len(got) != 1 || !strings.Contains(unit, "\nSecret="+strings.TrimPrefix(filepath.Base(got[0]), "secret-")+",") {
-				t.Errorf("the machine has the secrets %v, want only the one that the unit names:\n%s", got, unit)
+			if len(got) != 1 {
+				t.Fatalf("the machine has the secrets %v, want one", got)
+			}
+			if name := strings.TrimPrefix(filepath.Base(got[0]), "secret-"); !strings.Contains(unit, "\nSecret="+name+",") {
+				t.Errorf("the machine has the secret %s, want the one that the unit names:\n%s", name, unit)
 			}
 			if state := i.web.systemd().appState(appPrefix + started.AppID); state.Active != "active" {
 				t.Errorf("the app is %+v, want it to run", state)

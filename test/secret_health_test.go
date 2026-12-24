@@ -19,8 +19,11 @@ func exposedWarning(names string) string {
 func waitUntilForgotten(t *testing.T, data string) {
 	t.Helper()
 	records, err := filepath.Glob(filepath.Join(data, "operations", "*", "record.json"))
-	if err != nil || len(records) == 0 {
-		t.Fatalf("the agent has the records %q (%v), want one for each operation", records, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) == 0 {
+		t.Fatal("the agent has no records, want one for each operation")
 	}
 	for _, record := range records {
 		waitUntil(t, "the agent closes an operation", func() bool {

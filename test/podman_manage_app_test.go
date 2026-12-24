@@ -207,8 +207,10 @@ func TestPodmanAppIsStoppedStartedAndRestarted(t *testing.T) {
 			t.Errorf("after app %s, the container is %q, want another one than %q", action, now, before)
 		}
 		before = now
-		if got, err := m.fetch(created, "http://web:8080"); err != nil || got != "hello" {
-			t.Errorf("after app %s, the app answers %q: %v", action, got, err)
+		if got, err := m.fetch(created, "http://web:8080"); err != nil {
+			t.Fatalf("after app %s, the app does not answer: %v", action, err)
+		} else if got != "hello" {
+			t.Errorf("after app %s, the app answers %q, want hello", action, got)
 		}
 		if by, want := m.property(created, "WantedBy"), "default.target"; by != want {
 			t.Errorf("after app %s, systemd starts the app with %q, want %s", action, by, want)
@@ -235,8 +237,10 @@ func TestPodmanRemovedAppLeavesNothing(t *testing.T) {
 	if want := "network "; !strings.Contains(there, want) {
 		t.Errorf("the machine has:\n%s\nwant it to have %q", there, want)
 	}
-	if got, err := m.fetch(api, "http://api:8080"); err != nil || got != "hello" {
-		t.Errorf("the other app answers %q: %v", got, err)
+	if got, err := m.fetch(api, "http://api:8080"); err != nil {
+		t.Fatalf("the other app does not answer: %v", err)
+	} else if got != "hello" {
+		t.Errorf("the other app answers %q, want hello", got)
 	}
 	second := admin.createdApp("blog/web", "--image", image)
 	if second.ID == web.ID {

@@ -69,8 +69,10 @@ func TestPodmanImageWithoutALayerIsDownloadedAgain(t *testing.T) { //nolint:para
 	admin.createdApp("blog/again", "--image", name)
 	admin.changed("start", "blog/web")
 	for app, want := range map[string]string{"again": "damaged", "web": "damaged", "other": "other"} {
-		if got, err := m.fetch(admin.appNow(), "http://"+app+":8080"); err != nil || got != want {
-			t.Errorf("the app %s answers %q (%v), want %q", app, got, err, want)
+		if got, err := m.fetch(admin.appNow(), "http://"+app+":8080"); err != nil {
+			t.Fatalf("the app %s does not answer: %v", app, err)
+		} else if got != want {
+			t.Errorf("the app %s answers %q, want %q", app, got, want)
 		}
 	}
 }
@@ -109,8 +111,10 @@ func TestPodmanInterruptedDownloadBeginsAgain(t *testing.T) { //nolint:parallelt
 		t.Fatalf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
 	}
 	for app, want := range map[string]string{"web": "whole", "other": "other"} {
-		if got, err := m.fetch(admin.appNow(), "http://"+app+":8080"); err != nil || got != want {
-			t.Errorf("the app %s answers %q (%v), want %q", app, got, err, want)
+		if got, err := m.fetch(admin.appNow(), "http://"+app+":8080"); err != nil {
+			t.Fatalf("the app %s does not answer: %v", app, err)
+		} else if got != want {
+			t.Errorf("the app %s answers %q, want %q", app, got, want)
 		}
 	}
 }

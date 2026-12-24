@@ -54,8 +54,10 @@ func TestPodmanAppReadsItsFilesAndDoesNotChangeThem(t *testing.T) { //nolint:tpa
 			}
 		}
 	}
-	if got, err := inApp("1000", "/bin/script"); err != nil || got != "#!/"+appProgram+" read\n" {
-		t.Errorf("the script of the app, which prints itself, printed %q: %v", got, err)
+	if got, err := inApp("1000", "/bin/script"); err != nil {
+		t.Fatalf("the app cannot run its script: %v", err)
+	} else if want := "#!/" + appProgram + " read\n"; got != want {
+		t.Errorf("the script of the app, which prints itself, printed %q, want %q", got, want)
 	}
 	if _, err := inApp("0", "/etc/hosts"); err == nil {
 		t.Error("the app can run a file that is not executable")

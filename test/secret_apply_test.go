@@ -63,8 +63,11 @@ func TestDriftNamesWhereASecretGoesWithoutItsValue(t *testing.T) {
 			web.editsUnit(created.ID, test.from, test.to)
 
 			drift := admin.appNow().Drift
-			if len(drift) != 1 || drift[0].Kind != "unit-changed" {
-				t.Fatalf("the app has the drift %+v, want only that its unit was changed", drift)
+			if len(drift) != 1 {
+				t.Fatalf("the app has the drift %+v, want one difference", drift)
+			}
+			if got, want := drift[0].Kind, "unit-changed"; got != want {
+				t.Fatalf("the app has the drift %s, want %s", got, want)
 			}
 			if got, want := drift[0].Options, strings.Split(test.want, ","); !slices.Equal(got, want) {
 				t.Errorf("the drift names %q, want %q", got, want)

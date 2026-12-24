@@ -87,8 +87,10 @@ func TestLongJobKeepsItsVolumeAndItsSecretWhileOtherAppsChange(t *testing.T) {
 	if got, want := web.filesInSecrets(job.AppID), map[string]string{"/run/a uid=0,gid=0,mode=0444": secretValue}; !maps.Equal(got, want) {
 		t.Errorf("Podman has the files %q for the job, want %q", got, want)
 	}
-	if volumes := admin.volumes(); len(volumes) != 1 || !slices.Equal(volumes[0].Apps, []string{"migrate"}) {
-		t.Errorf("the server has the volumes %+v, want the one of the job", volumes)
+	if volumes := admin.volumes(); len(volumes) != 1 {
+		t.Fatalf("the server has the volumes %+v, want one", volumes)
+	} else if want := []string{"migrate"}; !slices.Equal(volumes[0].Apps, want) {
+		t.Errorf("the volume is of the apps %q, want %q", volumes[0].Apps, want)
 	}
 	for _, args := range [][]string{{"volume", "delete", "blog/data"}, {"secret", "delete", "blog/PASSWORD"}} {
 		r := admin.nori("", append(args, "--yes", "--json")...)
@@ -124,8 +126,10 @@ func TestJobThatRunsAgainKeepsAllThatItsUnitHas(t *testing.T) {
 	if got := web.unitOfApp(job.ID); got != want {
 		t.Errorf("the machine has the unit\n%s\nwant the same as before with another mark:\n%s", got, want)
 	}
-	if content, err := os.ReadFile(web.fileOfApp(job.ID)); err != nil || string(content) != "level = info" {
-		t.Errorf("the config file has %q (%v), want what it had", content, err)
+	if content, err := os.ReadFile(web.fileOfApp(job.ID)); err != nil {
+		t.Fatal(err)
+	} else if want := "level = info"; string(content) != want {
+		t.Errorf("the config file has %q, want what it had, %q", content, want)
 	}
 	checkNoDrift(t, admin, "after it ran again")
 	waitUntilForgotten(t, filepath.Dir(web.agentFile()))

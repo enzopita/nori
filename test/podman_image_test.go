@@ -83,8 +83,10 @@ func TestPodmanAppsWithTheSameImageWorkAfterOneOfThemChangesTwice(t *testing.T) 
 	registry.server.Close()
 
 	admin.changed("start", "blog/stopped")
-	if got, err := m.fetch(stopped, "http://stopped:8080"); err != nil || got != "first" {
-		t.Errorf("the app that was stopped answers %q (%v), want first", got, err)
+	if got, err := m.fetch(stopped, "http://stopped:8080"); err != nil {
+		t.Fatalf("the app that was stopped does not answer: %v", err)
+	} else if got != "first" {
+		t.Errorf("the app that was stopped answers %q, want first", got)
 	}
 	admin.changed("restart", "blog/web")
 	if got := m.answer(admin.appNow()); got != "third" {
@@ -197,8 +199,10 @@ func TestPodmanAppWhoseImageIsGoneIsNotDisturbed(t *testing.T) { //nolint:tparal
 		})
 	}
 	for _, host := range []string{"web", "stopped"} { //nolint:paralleltest // the cases above share a server
-		if got, err := m.fetch(web, "http://"+host+":8080"); err != nil || got != "first" {
-			t.Errorf("the app %s answers %q (%v), want first", host, got, err)
+		if got, err := m.fetch(web, "http://"+host+":8080"); err != nil {
+			t.Fatalf("the app %s does not answer: %v", host, err)
+		} else if got != "first" {
+			t.Errorf("the app %s answers %q, want first", host, got)
 		}
 	}
 }

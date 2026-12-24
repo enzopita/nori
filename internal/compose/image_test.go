@@ -85,8 +85,11 @@ func TestPullPolicyThatNoriCannotFollowStopsTheImport(t *testing.T) {
 func TestPullPolicyWithoutAValueIsAskedFor(t *testing.T) {
 	t.Parallel()
 	plan := convert(t, source(withKey("pull_policy: '${POLICY}'"), nil), compose.Choices{})
-	if len(plan.Missing) != 1 || plan.Missing[0].Name != "POLICY" {
-		t.Errorf("the plan asks for %+v, want POLICY", plan.Missing)
+	if len(plan.Missing) != 1 {
+		t.Fatalf("the plan asks for %+v, want one value", plan.Missing)
+	}
+	if got, want := plan.Missing[0].Name, "POLICY"; got != want {
+		t.Errorf("the plan asks for %s, want %s", got, want)
 	}
 	if len(plan.Stops) != 0 {
 		t.Errorf("the import is stopped by %+v, want nothing before there is a value", plan.Stops)
@@ -184,8 +187,11 @@ func TestPlatformThatIsNotTextStopsTheImport(t *testing.T) {
 func TestPlatformWithoutAValueIsAskedFor(t *testing.T) {
 	t.Parallel()
 	plan := convertOn("amd64", source(withKey("platform: '${PLATFORM}'"), nil), compose.Choices{})
-	if len(plan.Missing) != 1 || plan.Missing[0].Name != "PLATFORM" {
-		t.Errorf("the plan asks for %+v, want PLATFORM", plan.Missing)
+	if len(plan.Missing) != 1 {
+		t.Fatalf("the plan asks for %+v, want one value", plan.Missing)
+	}
+	if got, want := plan.Missing[0].Name, "PLATFORM"; got != want {
+		t.Errorf("the plan asks for %s, want %s", got, want)
 	}
 	if len(plan.Stops) != 0 {
 		t.Errorf("the import is stopped by %+v, want nothing before there is a value", plan.Stops)

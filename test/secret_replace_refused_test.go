@@ -200,8 +200,11 @@ func TestSecretOfAnAppWithDriftIsNotReplaced(t *testing.T) {
 	if want := "nori app apply blog/api"; !strings.Contains(refused.Text, want) {
 		t.Errorf("secret replace says %q, want it to say %q", refused.Text, want)
 	}
-	if len(refused.Drift) != 1 || !slices.Equal(refused.Drift[0].Options, []string{"Secret A", "Secret B"}) {
-		t.Errorf("the drift is %+v, want it to name where the secret goes", refused.Drift)
+	if len(refused.Drift) != 1 {
+		t.Fatalf("the drift is %+v, want one difference", refused.Drift)
+	}
+	if got, want := refused.Drift[0].Options, []string{"Secret A", "Secret B"}; !slices.Equal(got, want) {
+		t.Errorf("the drift names %q, want where the secret goes, %q", got, want)
 	}
 	for name, machine := range map[string]*computer{"db": db, "web": web} {
 		if got := machine.valuesInPodman(); !slices.Equal(got, []string{secretValue}) {

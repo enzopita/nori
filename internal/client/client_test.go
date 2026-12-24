@@ -89,8 +89,11 @@ func TestClientAsksNothingAboutARevisionThatCannotBe(t *testing.T) {
 			if !ok {
 				t.Fatalf("the client returned %v, want why it cannot be", err)
 			}
-			if want := "path.revision"; len(refused.Errors) != 1 || refused.Errors[0].Location != want {
-				t.Errorf("the client refused %+v, want %s", refused.Errors, want)
+			if len(refused.Errors) != 1 {
+				t.Fatalf("the client refused %+v, want one field", refused.Errors)
+			}
+			if got, want := refused.Errors[0].Location, "path.revision"; got != want {
+				t.Errorf("the client refused %s, want %s", got, want)
 			}
 		})
 	}

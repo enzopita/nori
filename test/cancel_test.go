@@ -428,8 +428,10 @@ func TestChangeOfAnAppIsCancelled(t *testing.T) {
 			if got := web.keptVolumes(); !slices.Equal(got, volumes) {
 				t.Errorf("the machine has the volumes %v, want %v", got, volumes)
 			}
-			if got := admin.volumes(); len(got) != 1 || got[0].ID != before.Volumes[0].ID {
-				t.Errorf("the server has the volumes %+v, want the one from before", got)
+			if got := admin.volumes(); len(got) != 1 {
+				t.Fatalf("the server has the volumes %+v, want one", got)
+			} else if want := before.Volumes[0].ID; got[0].ID != want {
+				t.Errorf("the server has the volume %s, want the one from before, %s", got[0].ID, want)
 			}
 			if got, want := web.filesOfApps(), []string{"old"}; !slices.Equal(got, want) {
 				t.Errorf("the machine has config files with %q, want %q", got, want)

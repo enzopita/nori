@@ -136,8 +136,10 @@ func TestProjectIsRefusedANameThatIsTaken(t *testing.T) {
 	if want := "another project already has this name"; !strings.Contains(refused.Error, want) {
 		t.Errorf("printed %q, want it to say %q", refused.Error, want)
 	}
-	if projects := admin.projects(); len(projects) != 1 || projects[0].ID != first.ID {
-		t.Errorf("the projects are %+v, want only %+v", projects, first)
+	if projects := admin.projects(); len(projects) != 1 {
+		t.Fatalf("the projects are %+v, want one", projects)
+	} else if projects[0].ID != first.ID {
+		t.Errorf("the project is %+v, want %+v", projects[0], first)
 	}
 }
 

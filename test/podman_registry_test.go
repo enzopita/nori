@@ -332,8 +332,10 @@ func TestPodmanAppsKeepTheDigestThatTheirRegistryHas(t *testing.T) {
 				if r := admin.change("apply", "blog/"+name); r.exitCode != 0 {
 					t.Errorf("app apply blog/%s exited with %d: %s", name, r.exitCode, r.stderr)
 				}
-				if got, err := m.fetch(created, "http://"+name+":8080"); err != nil || got != "hello" {
-					t.Errorf("the app blog/%s answers %q (%v), want hello", name, got, err)
+				if got, err := m.fetch(created, "http://"+name+":8080"); err != nil {
+					t.Fatalf("the app blog/%s does not answer: %v", name, err)
+				} else if got != "hello" {
+					t.Errorf("the app blog/%s answers %q, want hello", name, got)
 				}
 			}
 			m.checkKeepsNothing(asks.password)

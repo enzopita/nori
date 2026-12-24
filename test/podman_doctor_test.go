@@ -57,8 +57,11 @@ func TestPodmanDoctorFindsAJournalThatTheUserCannotRead(t *testing.T) {
 
 	r := runToEnd(ctx, t, cmd)
 	found := parseProblems(t, r.stdout)
-	if len(found) != 1 || found[0].Check != "journal" {
-		t.Fatalf("doctor found %+v, want only that the user cannot read the journal: %s", found, r.stderr)
+	if len(found) != 1 {
+		t.Fatalf("doctor found %+v, want one problem: %s", found, r.stderr)
+	}
+	if got, want := found[0].Check, "journal"; got != want {
+		t.Fatalf("doctor found a problem with %s, want one with the %s: %s", got, want, r.stderr)
 	}
 	if want := "cannot read what it writes in the journal"; !strings.Contains(found[0].Reason, want) {
 		t.Errorf("the reason is %q, want %q", found[0].Reason, want)

@@ -100,7 +100,7 @@ func TestPodmanJobRunsOnlyWhenSomeoneAsks(t *testing.T) {
 				}
 			}
 		}
-		if len(got) != 1 || got[0] != want {
+		if !slices.Equal(got, []string{want}) {
 			t.Errorf("the log of one time has %q, want %q once", got, want)
 		}
 	}

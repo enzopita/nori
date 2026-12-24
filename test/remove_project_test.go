@@ -70,7 +70,10 @@ func TestRemovedProjectLeavesNothing(t *testing.T) {
 		t.Errorf("the server has the apps %+v, want none", apps)
 	}
 	entries := admin.auditLog()[start:]
-	if len(entries) == 0 || entries[0].Operation == "" {
+	if len(entries) == 0 {
+		t.Fatal("the audit log has nothing of the removal")
+	}
+	if entries[0].Operation == "" {
 		t.Fatalf("the audit log has %+v, want the operation", entries)
 	}
 	checkEntries(t, entries, []entry{
@@ -93,7 +96,10 @@ func TestProjectWithoutAppsIsRemovedAtOnce(t *testing.T) {
 		t.Errorf("the server has the projects %+v, want none", projects)
 	}
 	entries := admin.auditLog()[start:]
-	if len(entries) == 0 || entries[0].Operation == "" {
+	if len(entries) == 0 {
+		t.Fatal("the audit log has nothing of the removal")
+	}
+	if entries[0].Operation == "" {
 		t.Fatalf("the audit log has %+v, want the operation", entries)
 	}
 	checkEntries(t, entries, []entry{
@@ -801,8 +807,10 @@ func TestProjectWhoseAppHasDriftIsRemoved(t *testing.T) {
 			if !admin.removedAll(web) {
 				t.Error("the project was not removed")
 			}
-			if left, err := filepath.Glob(filepath.Join(web.systemd().units(), appPrefix+"*")); err != nil || len(left) != 0 {
-				t.Errorf("systemd still has %v (%v), want nothing of the app", left, err)
+			if left, err := filepath.Glob(filepath.Join(web.systemd().units(), appPrefix+"*")); err != nil {
+				t.Fatal(err)
+			} else if len(left) != 0 {
+				t.Errorf("systemd still has %v, want nothing of the app", left)
 			}
 		})
 	}

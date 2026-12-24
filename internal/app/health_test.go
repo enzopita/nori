@@ -119,7 +119,10 @@ func TestExposedSecretsAreTheOnesInArguments(t *testing.T) {
 		t.Errorf("every user of the machine sees %q, want %q", got, want)
 	}
 	all, err := document.Secrets()
-	if want := []string{"A", "B", "COMMAND", "ENTRYPOINT", "FILE", "VARIABLE"}; err != nil || !slices.Equal(all, want) {
-		t.Errorf("the document uses %q (%v), want %q", all, err, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"A", "B", "COMMAND", "ENTRYPOINT", "FILE", "VARIABLE"}; !slices.Equal(all, want) {
+		t.Errorf("the document uses %q, want %q", all, want)
 	}
 }

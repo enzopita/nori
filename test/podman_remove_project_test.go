@@ -47,8 +47,10 @@ func TestPodmanRemovedProjectLeavesNothing(t *testing.T) {
 	if left := m.servicesOf(web, db, job); left != "" {
 		t.Errorf("systemd still has:\n%s", left)
 	}
-	if left, err := filepath.Glob(filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), appPrefix+job.ID+"*")); err != nil || len(left) != 0 {
-		t.Errorf("the machine still has %q of the job (%v), want nothing", left, err)
+	if left, err := filepath.Glob(filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), appPrefix+job.ID+"*")); err != nil {
+		t.Fatal(err)
+	} else if len(left) != 0 {
+		t.Errorf("the machine still has %q of the job, want nothing", left)
 	}
 	if now := running(); now != before {
 		t.Errorf("the containers of the other project and of someone else were %q, and are %q", before, now)

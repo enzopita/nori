@@ -197,8 +197,11 @@ func TestAPortOverUDPIsNotTheOneThatAPersonChooses(t *testing.T) {
 func TestAPortWithoutAValueIsAskedForBeforeAPersonChoosesAnother(t *testing.T) {
 	t.Parallel()
 	plan := convertChoosing(source(withKey("ports: ['${PORT}:80']"), nil), []compose.PortChoice{{Service: "web", Machine: 9000, Container: 80}})
-	if len(plan.Missing) != 1 || plan.Missing[0].Name != "PORT" {
-		t.Errorf("the plan asks for %+v, want PORT", plan.Missing)
+	if len(plan.Missing) != 1 {
+		t.Fatalf("the plan asks for %+v, want one value", plan.Missing)
+	}
+	if got, want := plan.Missing[0].Name, "PORT"; got != want {
+		t.Errorf("the plan asks for %s, want %s", got, want)
 	}
 	if len(plan.Stops) != 0 {
 		t.Errorf("the import is stopped by %+v, want nothing before there is a value", plan.Stops)

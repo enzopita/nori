@@ -47,7 +47,10 @@ func TestRemovedAppLeavesNothing(t *testing.T) {
 				t.Errorf("the code of app show is %q, want %q", got, want)
 			}
 			entries := admin.auditLog()[start:]
-			if len(entries) == 0 || entries[0].Operation == "" {
+			if len(entries) == 0 {
+				t.Fatal("the audit log has nothing of the removal")
+			}
+			if entries[0].Operation == "" {
 				t.Fatalf("the audit log has %+v, want the operation", entries)
 			}
 			checkEntries(t, entries, []entry{
@@ -110,8 +113,10 @@ func TestNewAppTakesTheNameOfARemovedOne(t *testing.T) {
 	if second.Revision.Operation == first.Revision.Operation {
 		t.Errorf("the operation of the revision is %q, want another one than %q", second.Revision.Operation, first.Revision.Operation)
 	}
-	if apps := admin.apps(); len(apps) != 1 || apps[0].ID != second.ID {
-		t.Errorf("the apps are %+v, want only the new one", apps)
+	if apps := admin.apps(); len(apps) != 1 {
+		t.Fatalf("the apps are %+v, want one", apps)
+	} else if apps[0].ID != second.ID {
+		t.Errorf("the app is %+v, want the new one, %s", apps[0], second.ID)
 	}
 }
 

@@ -116,7 +116,10 @@ func TestPodmanAppIsReadyAfterItRanForTenSeconds(t *testing.T) {
 		t.Errorf("the app is %s, want %s", created.State, want)
 	}
 	digest, found := strings.CutPrefix(created.Image, "docker.io/"+m.name+"/app@")
-	if !found || !registry.published(digest) {
+	if !found {
+		t.Fatalf("the app has the image %s, want a version of the one that it asked for", created.Image)
+	}
+	if !registry.published(digest) {
 		t.Errorf("the app has the image %s, want a version that the registry has", created.Image)
 	}
 	if got := m.inspect(created, "{{.ImageName}}"); got != created.Image {
@@ -447,7 +450,9 @@ func TestPodmanAppGoesOnRunningWithoutNori(t *testing.T) {
 	if after := running(); after != before {
 		t.Errorf("the app was %q, and is %q after nori stopped", before, after)
 	}
-	if got, err := m.fetch(created, "http://web:8080"); err != nil || got != "hello" {
-		t.Errorf("the app answers %q without nori: %v", got, err)
+	if got, err := m.fetch(created, "http://web:8080"); err != nil {
+		t.Fatalf("the app does not answer without nori: %v", err)
+	} else if got != "hello" {
+		t.Errorf("the app answers %q without nori, want hello", got)
 	}
 }
