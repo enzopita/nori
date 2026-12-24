@@ -23,7 +23,7 @@ It installs Podman and creates the user `nori`, which runs everything from then 
 sudo -iu nori nori doctor
 ```
 
-Nori checks that Podman can list containers and writes a line to the journal to check that it can read it back. Podman may initialize its storage on first use. A successful check does not verify all your data. If a check fails, Nori explains what to do next and exits with 6. When something is missing on the machine, running the script again solves it too, and changes only that.
+Nori checks that Podman can list containers and writes a line to the journal to check that it can read it back. Podman may initialize its storage on first use. A successful check does not verify all your data. If a check fails, Nori explains what to do next and exits with 6. Then run it again: Nori does not show a failure that may only be a consequence of another one. When something is missing on the machine, running the script again solves it too, and changes only that.
 
 The script changes nothing on a system that it does not know, or that only offers a Podman that is too old. To prepare another system yourself, create the user `nori` as a regular one, because the journal does not show a system user its own lines, and solve what `nori doctor` finds.
 

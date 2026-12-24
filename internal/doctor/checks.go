@@ -23,7 +23,11 @@ const (
 	podmanMinor = 4
 )
 
-func (m machine) checkPodman(ctx context.Context) *api.Problem {
+// checkPodman looks at whether Podman works. noSession is whether another check found that the
+// user has no session, or only while logged in. Without one, systemd removes the folder where
+// Podman keeps what runs. That Podman then cannot list the containers, for a reason that Nori
+// does not know, is a consequence, and what to do about it would lead the person the wrong way.
+func (m machine) checkPodman(ctx context.Context, noSession bool) *api.Problem {
 	problem := problemOf("podman")
 	install := m.system.installPodman
 	version, err := podman.Version(ctx)
@@ -54,13 +58,17 @@ func (m machine) checkPodman(ctx context.Context) *api.Problem {
 		}
 	}
 	err = podman.CheckListing(ctx)
+	if err == nil {
+		return nil
+	}
+	cause := podman.UnknownCause
 	if failed, ok := errors.AsType[podman.ListingError](err); ok {
-		return m.unlisted(failed.Cause)
+		cause = failed.Cause
 	}
-	if err != nil {
-		return m.unlisted(podman.UnknownCause)
+	if noSession && cause == podman.UnknownCause {
+		return nil
 	}
-	return nil
+	return m.unlisted(cause)
 }
 
 // unlisted describes why Podman cannot list the containers, without a word of Podman.
@@ -138,17 +146,25 @@ func (m machine) checkLingering() *api.Problem {
 	return nil
 }
 
-// checkResourceLimits looks at what the systemd of the user received from the
-// one of the machine, and at how Podman asks it for limits.
-func (m machine) checkResourceLimits() *api.Problem {
-	problem := problemOf("resource-limits")
-	service := fmt.Sprintf("user@%s.service", m.user.Uid)
-	content, err := os.ReadFile(fmt.Sprintf("/sys/fs/cgroup/user.slice/user-%s.slice/%s/cgroup.controllers", m.user.Uid, service))
+// controllers returns what the systemd of the user received from the one of the machine to
+// limit apps with, or the problem that it does not run.
+func (m machine) controllers() ([]string, *api.Problem) {
+	content, err := os.ReadFile(fmt.Sprintf("/sys/fs/cgroup/user.slice/user-%s.slice/%s/cgroup.controllers", m.user.Uid, m.userService()))
 	if err != nil {
-		return problem(fmt.Sprintf("systemd is not running for %s, so nothing can limit what an app uses", m.user.Username),
-			"sudo systemctl start "+service)
+		return nil, problemOf("resource-limits")(
+			fmt.Sprintf("systemd is not running for %s, so nothing can limit what an app uses", m.user.Username),
+			"sudo systemctl start "+m.userService())
 	}
-	available := strings.Fields(string(content))
+	return strings.Fields(string(content)), nil
+}
+
+// userService is the service of the machine that runs the systemd of the user.
+func (m machine) userService() string { return fmt.Sprintf("user@%s.service", m.user.Uid) }
+
+// checkResourceLimits looks at whether the systemd of the user has the controllers that
+// apps need, and at how Podman asks it for limits.
+func (m machine) checkResourceLimits(available []string) *api.Problem {
+	problem := problemOf("resource-limits")
 	var missing []string
 	for _, controller := range []string{"cpu", "memory", "pids"} {
 		if !slices.Contains(available, controller) {
@@ -163,7 +179,7 @@ func (m machine) checkResourceLimits() *api.Problem {
 			"and restarts the services of %[1]s, which stops its containers", m.user.Username, strings.Join(missing, ", ")),
 			fmt.Sprintf(`sudo mkdir -p %s && printf '[Service]\nDelegate=cpu memory pids\n' | sudo tee %[1]s/90-nori.conf`+
 				" && sudo systemctl daemon-reload && sudo -iu %s podman system migrate && sudo systemctl restart %s",
-				settings, m.user.Username, service))
+				settings, m.user.Username, m.userService()))
 	}
 	runtime := "/run/user/" + m.user.Uid
 	if _, err := os.Stat(runtime + "/bus"); err != nil {

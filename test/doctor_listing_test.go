@@ -18,6 +18,9 @@ const (
 	saysOther        = `Error: invalid internal status, try resetting the pause process with "podman system migrate"`
 )
 
+// saysNoSession is what Podman 5.4 and 5.7 say once /run/user has no folder of the user, by their code.
+const saysNoSession = `Error: default OCI runtime "crun" not found: invalid argument`
+
 // failsWith is a script of sh that fails as Podman does, with a line of error.
 func failsWith(said string, exitCode int) string {
 	return fmt.Sprintf("/bin/cat >&2 <<'END'\n%s\nEND\nexit %d", said, exitCode)
@@ -95,6 +98,97 @@ func TestDoctorSaysWhyPodmanCannotListContainers(t *testing.T) {
 	}
 }
 
+func TestDoctorSaysOnlyWhyPodmanHasNoSession(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		missing []string // the files that the machine does not have
+		want    problem
+	}{
+		"the user has one only while logged in": {
+			[]string{"/var/lib/systemd/linger/nori"},
+			problem{"lingering", "the services of nori only run while someone is logged in as nori", "sudo loginctl enable-linger nori"},
+		},
+		"the systemd of the user was stopped": {
+			[]string{"/run/user/4242/bus", controllers},
+			problem{"resource-limits", "systemd is not running for nori, so nothing can limit what an app uses", "sudo systemctl start user@4242.service"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := readySystem()
+			s.podman[listing] = failsWith(saysNoSession, 125)
+			for _, path := range test.missing {
+				delete(s.files, path)
+			}
+			r := newComputer(t).doctor(s, "--json")
+			if r.exitCode != 6 {
+				t.Errorf("exited with %d, want 6: %s", r.exitCode, r.stderr)
+			}
+			if found := parseProblems(t, r.stdout); !slices.Equal(found, []problem{test.want}) {
+				t.Errorf("found %+v, want only %+v", found, test.want)
+			}
+		})
+	}
+}
+
+func TestDoctorReportsPodmanBesideOtherProblems(t *testing.T) {
+	t.Parallel()
+	const installPodman = "sudo apt-get update && sudo apt-get --option DPkg::Lock::Timeout=300 install --yes podman uidmap passt dbus-user-session"
+	withoutSession := func(podman string) func(*system) {
+		return func(s *system) {
+			s.podman[listing] = podman
+			for _, path := range []string{"/var/lib/systemd/linger/nori", "/run/user/4242/bus", controllers} {
+				delete(s.files, path)
+			}
+		}
+	}
+	for name, test := range map[string]struct {
+		change func(*system)
+		want   problem
+	}{
+		"it is not installed, and there is no session": {
+			func(s *system) {
+				withoutSession("")(s)
+				delete(s.programs, "podman")
+			}, problem{"podman", "Podman, which runs the containers, is not installed", installPodman},
+		},
+		"it is too old, and there is no session": {
+			func(s *system) {
+				withoutSession(failsWith(saysNoSession, 125))(s)
+				s.programs["podman"] = "podman version 4.9.4"
+			}, problem{
+				"podman", "Podman 4.9.4 is too old: Nori needs 5.4 or later. If updating it does not bring one, this system needs a newer release", installPodman,
+			},
+		},
+		"its database is damaged, and there is no session":        {withoutSession(failsWith(saysDamaged, 125)), damagedStore},
+		"the user cannot read its database, and has no session":   {withoutSession(failsWith(saysDenied, 125)), deniedStore},
+		"its configuration is not valid, and there is no session": {withoutSession(failsWith(saysBadContainer, 1)), badConfiguration},
+		"it takes too long, and there is no session":              {withoutSession(hangs), slowListing},
+		"it fails in another way, and the user cannot limit memory": {
+			func(s *system) { s.podman[listing], s.files[controllers] = failsWith(saysOther, 125), "cpu pids\n" }, failedListing,
+		},
+		"it fails in another way, and cannot ask for limits": {
+			func(s *system) {
+				s.podman[listing] = failsWith(saysOther, 125)
+				delete(s.files, "/run/user/4242/bus")
+			}, failedListing,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := readySystem()
+			test.change(&s)
+			r := newComputer(t).doctor(s, "--json")
+			if r.exitCode != 6 {
+				t.Errorf("exited with %d, want 6: %s", r.exitCode, r.stderr)
+			}
+			if found := parseProblems(t, r.stdout); !slices.Contains(found, test.want) {
+				t.Errorf("found %+v, want also %+v", found, test.want)
+			}
+		})
+	}
+}
+
 func TestDoctorGoesOnAfterPodmanCannotListContainers(t *testing.T) {
 	t.Parallel()
 	s := readySystem()
@@ -107,6 +201,9 @@ func TestDoctorGoesOnAfterPodmanCannotListContainers(t *testing.T) {
 	first := "podman: " + damagedStore.Reason + "\n\n  " + damagedStore.Fix + "\n\nfirst-port: "
 	if !strings.HasPrefix(r.stdout, first) {
 		t.Errorf("printed\n%s\nwant it to start with\n%s", r.stdout, first)
+	}
+	if last := "\nSolve them in this order, as a user who can use sudo. Then run nori doctor again.\n"; !strings.HasSuffix(r.stdout, last) {
+		t.Errorf("printed\n%s\nwant it to end with\n%s", r.stdout, last)
 	}
 	if strings.Contains(r.stdout, "is ready") {
 		t.Errorf("says that the machine is ready:\n%s", r.stdout)
