@@ -61,7 +61,7 @@ func (g *goWithTests) runPart(args ...string) (result, *regexp.Regexp) {
 	ctx, cancel := context.WithTimeout(g.t.Context(), patience)
 	defer cancel()
 	command := exec.CommandContext(ctx, "../scripts/test-part.sh", args...)
-	command.Env = append(os.Environ(), "PATH="+g.dir+":"+os.Getenv("PATH"), "NORI_TEST_PODMAN=")
+	command.Env = append(os.Environ(), "PATH="+g.dir+":"+os.Getenv("PATH"), "NORI_TEST_PODMAN=", "NORI_TEST_RACE=")
 	command.Env = append(command.Env, g.env...)
 	ran := filepath.Join(g.dir, "ran")
 	r := runToEnd(ctx, g.t, command)
