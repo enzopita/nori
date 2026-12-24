@@ -37,7 +37,7 @@ func (o *operation) change(ctx context.Context) (app.Outcome, error) {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, withCleanup(err, clearChange(ctx, o.order)))
+			return o.outcomeOf(ctx, false, withCleanup(err, clearChange(ctx, o.order)))
 		}
 		if made, err = o.notes.Made(); err != nil {
 			return app.Outcome{}, err
@@ -52,8 +52,8 @@ func (o *operation) change(ctx context.Context) (app.Outcome, error) {
 			cleanBefore(ctx, o.order, made.Next)
 			return made.withImage(app.Outcome{Result: app.Succeeded, Applied: true}), nil
 		}
-		if interrupted(ctx) {
-			return app.Outcome{}, ErrInterrupted
+		if interruption := o.interruptionBy(ctx, err); interruption != nil {
+			return app.Outcome{}, interruption
 		}
 		failure := reasonOf(ctx, err)
 		if err := o.notes.Keep(func(m *Made) { m.Failure = failure }); err != nil {
@@ -68,8 +68,10 @@ func (o *operation) change(ctx context.Context) (app.Outcome, error) {
 		return made.withImage(app.Outcome{Result: app.Failed, Reason: app.Printable(made.Failure), Applied: true}), nil
 	}
 	err = o.goBack(ctx, made)
-	if err != nil && interrupted(ctx) {
-		return app.Outcome{}, ErrInterrupted
+	if err != nil {
+		if interruption := o.interruptionBy(ctx, err); interruption != nil {
+			return app.Outcome{}, interruption
+		}
 	}
 	now, readErr := o.notes.Made()
 	if readErr != nil {
@@ -82,7 +84,7 @@ func (o *operation) change(ctx context.Context) (app.Outcome, error) {
 	outcome := app.Outcome{Result: app.Undone, Reason: app.Printable(made.Failure)}
 	if err != nil {
 		var interruption error
-		outcome, interruption = outcomeOf(ctx, false, whyNeither(ctx, made.Failure, err))
+		outcome, interruption = o.outcomeOf(ctx, false, whyNeither(ctx, made.Failure, err))
 		if interruption != nil {
 			return app.Outcome{}, interruption
 		}
@@ -96,9 +98,9 @@ func (o *operation) change(ctx context.Context) (app.Outcome, error) {
 func whyNeither(ctx context.Context, failure string, back error) error {
 	const neither = "Going back did not work either"
 	if why := reasonOf(ctx, back); why != failure {
-		return errors.New(sentences(failure, neither+": "+why))
+		return answerError{errors.New(sentences(failure, neither+": "+why))}
 	}
-	return errors.New(sentences(failure, neither+"."))
+	return answerError{errors.New(sentences(failure, neither+"."))}
 }
 
 // prepareChange does all that comes before the container of an app is replaced. It

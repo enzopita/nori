@@ -15,6 +15,13 @@ const (
 	uncleanReason  = "Nori could not finish cleaning up this operation."
 )
 
+// answerError is what Nori found on the machine, or what the app did, that keeps an operation
+// from working. To ask again would change nothing. Any other error can be one of a moment, in
+// which systemd, Podman or the disk could not do what Nori asked.
+type answerError struct{ error }
+
+func (e answerError) Unwrap() error { return e.error }
+
 // uncleanError is why an operation failed that could not remove what it left either.
 type uncleanError struct{ cause, left error }
 

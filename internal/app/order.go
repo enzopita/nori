@@ -230,6 +230,7 @@ type Outcome struct {
 // Progress is how far an agent is with an operation.
 type Progress struct {
 	Steps   []Step   `json:"steps"`             // the ones that began, in order
+	Stuck   string   `json:"stuck,omitempty"`   // why the operation does not go on now, for a person
 	Outcome *Outcome `json:"outcome,omitempty"` // nil while the operation runs
 }
 
@@ -283,6 +284,9 @@ func (p Progress) Check() error {
 		default:
 			return errors.New("the operation has a step that nobody knows")
 		}
+	}
+	if Printable(p.Stuck) != p.Stuck {
+		return errors.New("the reason why the operation does not go on is not safe to show")
 	}
 	if p.Outcome == nil {
 		return nil

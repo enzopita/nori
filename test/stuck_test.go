@@ -1,0 +1,156 @@
+package test
+
+import (
+	"strings"
+	"testing"
+)
+
+// waitForReason waits until an operation says why it does not go on, and checks that it did
+// not end because of that.
+func (c *computer) waitForReason(operation, reason string) {
+	c.t.Helper()
+	waitUntil(c.t, "the operation says "+reason, func() bool { return strings.Contains(c.operation(operation).Reason, reason) })
+	if o := c.operation(operation); o.Result != "running" {
+		c.t.Errorf("the operation has %s (%s), want running", o.Result, o.Reason)
+	}
+}
+
+// The app is stopped, and nothing but the operation starts it again.
+func TestInterruptedOperationGoesOnOnceTheMachineAnswers(t *testing.T) {
+	t.Parallel()
+	const stops = "before the agent knew that the app stopped"
+	starts := func(args ...string) func(i *interruption) string {
+		return func(i *interruption) string {
+			return readJSON[appOperation](i.admin, append([]string{"app"}, append(args, "--no-wait")...)...).ID
+		}
+	}
+	applies, changes := starts("apply", "blog/web"), starts("change", "blog/web", "-e", "B=1")
+	replaces := func(i *interruption) string { return i.admin.startsReplacement().partOf("web") }
+	makesSystemd := func(behavior string) func(web *computer) (repair func()) {
+		return func(web *computer) func() { return web.makesSystemd(behavior) }
+	}
+	const unread, unasked = "Failed to reload daemon", "Failed to get properties"
+	for name, test := range map[string]struct {
+		starts func(i *interruption) (operation string)
+		breaks func(web *computer) (repair func())
+		reason string
+		edits  bool // whether someone edits the unit, which the operation then replaces
+	}{
+		"a replaced secret, and systemd reads no unit":          {replaces, makesSystemd("reloads-fail"), unread, false},
+		"a replaced secret, and systemd does not say how it is": {replaces, makesSystemd("checks-fail"), unasked, false},
+		"an apply, and systemd reads no unit":                   {applies, makesSystemd("reloads-fail"), unread, false},
+		"an apply, and systemd does not say how it is":          {applies, makesSystemd("checks-fail"), unasked, false},
+		"an apply, and nobody can write the unit":               {applies, (*computer).keepsUnitsAsTheyAre, "permission denied", true},
+		"an apply, and Podman does not list the networks": {applies, func(web *computer) func() {
+			return web.breaksPodmanFor(`network\ ls\ *`, failsWith("Error: database is locked", 125))
+		}, "database is locked", true},
+		"a change, and systemd reads no unit":          {changes, makesSystemd("reloads-fail"), unread, false},
+		"a change, and systemd does not say how it is": {changes, makesSystemd("checks-fail"), unasked, false},
+		"a change, and nobody can write the unit":      {changes, (*computer).keepsUnitsAsTheyAre, "permission denied", false},
+		"a restart, and systemd does not say how it is": {
+			starts("restart", "blog/web"), makesSystemd("checks-fail"), unasked, false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.hasEditableApp()
+			operation := stopsWhile[stops](i, created.ID, func() string { return test.starts(i) })
+			if test.edits {
+				i.web.editsUnit(created.ID, "LEVEL=info", "LEVEL=hunter2")
+			}
+			repair := test.breaks(i.web)
+
+			i.web.startAgent("agent")
+			i.admin.waitForReason(operation, test.reason)
+			repair()
+			i.web.waitForRecord(operation, `"closed":true`)
+			if o := i.admin.operation(operation); o.Result != "succeeded" {
+				t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+			}
+			now := i.admin.appNow()
+			if now.State != "healthy" {
+				t.Errorf("the app is %s, want healthy", now.State)
+			}
+			if len(now.Drift) != 0 {
+				t.Errorf("the app has the drift %+v, want none", now.Drift)
+			}
+		})
+	}
+}
+
+// The backup is from before the agent knew that systemd had the unit, so it reserves again
+// what the app has. By then, the app was stopped.
+func TestRestoredAgentAppliesAnAppOncePodmanAnswers(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.hasEditableApp()
+	reads, stops := i.web.makesSystemd("reloads-held"), i.web.makesSystemd("stops-held")
+	operation := readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait").ID
+	waitUntil(t, "systemd reads the units", func() bool { return i.web.systemd().makesWait("reloads-held") })
+	backup := i.web.backUpAgent()
+	reads()
+	waitUntil(t, "systemd stops the app", func() bool { return i.web.systemd().makesWait("stops-held") })
+	i.restoresAgent(backup)
+	stops()
+	waitUntil(t, "the app stops", func() bool { return i.web.systemd().appState(appPrefix+created.ID) == stoppedApp })
+	repair := i.web.breaksPodmanFor(`network\ ls\ *`, failsWith("Error: database is locked", 125))
+
+	i.web.startAgent("agent")
+	i.admin.waitForReason(operation, "database is locked")
+	repair()
+	i.web.waitForRecord(operation, `"closed":true`)
+	if o := i.admin.operation(operation); o.Result != "succeeded" {
+		t.Errorf("the operation has %s (%s), want succeeded", o.Result, o.Reason)
+	}
+	if now := i.admin.appNow(); now.State != "healthy" {
+		t.Errorf("the app is %s, want healthy", now.State)
+	}
+}
+
+// It is as late as while the operation did not wait.
+func TestOperationThatWaitsForItsMachineIsTooLateToCancel(t *testing.T) {
+	t.Parallel()
+	i := startsInterruption(t)
+	created := i.hasEditableApp()
+	operation := stopsWhile["before the agent knew that the app stopped"](i, created.ID, func() string {
+		return readJSON[appOperation](i.admin, "app", "apply", "blog/web", "--no-wait").ID
+	})
+	i.web.makesSystemd("reloads-fail")
+	i.web.startAgent("agent")
+	i.admin.waitForReason(operation, "Failed to reload daemon")
+	checkFailureSays(t, i.admin.nori("", "operation", "cancel", operation, "--json"), "too-late-to-cancel", "")
+}
+
+// Someone deleted the app from its machine, and to ask again does not bring it back.
+func TestInterruptedRestartEndsWithoutAUnit(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ held, state string }{
+		"before the agent knew that the app stopped": {"stops-held", "inactive"},
+		"while the app started":                      {"starts-held", "active"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i := startsInterruption(t)
+			created := i.hasEditableApp()
+			release := i.web.makesSystemd(test.held)
+			operation := readJSON[appOperation](i.admin, "app", "restart", "blog/web", "--no-wait").ID
+			waitUntil(t, "systemd is asked", func() bool { return i.web.systemd().makesWait(test.held) })
+			kill(i.agent.cmd)
+			<-i.agent.exited
+			release()
+			waitUntil(t, "systemd does it", func() bool { return i.web.systemd().appState(appPrefix+created.ID).Active == test.state })
+			i.web.asksSystemd("stop", created.ID)
+			i.web.deletesUnit(created.ID)
+
+			i.web.startAgent("agent")
+			o := i.admin.ended(operation)
+			if o.Result != "failed" {
+				t.Errorf("the operation has %s, want failed", o.Result)
+			}
+			if want := "cannot read the unit of the app"; !strings.Contains(o.Reason, want) {
+				t.Errorf("the reason is %q, want it to say %q", o.Reason, want)
+			}
+		})
+	}
+}

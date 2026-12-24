@@ -51,6 +51,8 @@ type attempt struct {
 	awaits     bool
 	came       chan struct{}
 	credential *app.RegistryCredential
+	// stuck is why the operation does not go on now, which app.Progress has, or empty.
+	stuck string
 }
 
 // record is what the agent keeps of an operation.
@@ -626,6 +628,14 @@ func (o *operations) interrupt(asked record, tell func(*attempt)) error {
 	return nil
 }
 
+// explain keeps why an operation that this process carries out does not go on now, until the
+// operation writes something down again.
+func (o *operations) explain(id, reason string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.working[id].stuck = reason
+}
+
 // finish carries an order out until it ends or is cancelled, and keeps how it ends. If
 // the agent stops first, the operation goes on when the server allows it again, or before
 // that as resume says.
@@ -634,6 +644,9 @@ func (o *operations) finish(ctx context.Context, order app.Order, confidential a
 	var outcome app.Outcome
 	ended := insist(ctx, order.Operation, func() (err error) {
 		outcome, err = o.carryOutOrUndo(ctx, order, confidential)
+		if stuck, ok := errors.AsType[podman.StuckError](err); ok {
+			o.explain(order.Operation, stuck.Reason)
+		}
 		return err
 	})
 	if ended {
@@ -674,9 +687,10 @@ func (o *operations) unfinished() ([]podman.Made, error) {
 const insistWait = 5 * time.Second
 
 // insist calls do until it works, and reports whether it did before the agent stopped. It
-// gives up on an operation without a record, which nothing brings back.
+// gives up on an operation without a record, which nothing brings back. The log has each
+// failure once, for as long as it is the same one.
 func insist(ctx context.Context, id string, do func() error) bool {
-	for {
+	for before := ""; ; {
 		err := do()
 		if err == nil {
 			return true
@@ -685,7 +699,10 @@ func insist(ctx context.Context, id string, do func() error) bool {
 			slog.Error("an operation cannot go on", "operation", id, "error", err)
 			return false
 		}
-		slog.Warn("an operation was interrupted", "operation", id, "error", err)
+		if now := err.Error(); now != before {
+			slog.Warn("an operation was interrupted", "operation", id, "error", err)
+			before = now
+		}
 		select {
 		case <-ctx.Done():
 			return false
@@ -780,6 +797,9 @@ func (o *operations) change(kept record, do func(*record)) error {
 	if err := o.write(kept); err != nil {
 		return err
 	}
+	if working, works := o.working[kept.Order.Operation]; works {
+		working.stuck = "" // it goes on
+	}
 	if far == before || !kept.Order.Action.KeepsApp() {
 		return nil
 	}
@@ -794,7 +814,7 @@ func (o *operations) Progress(ctx context.Context, id string, seen int) (app.Pro
 	ctx, cancel := context.WithTimeout(ctx, progressWait)
 	defer cancel()
 	for {
-		kept, news, err := o.findWithNews(id)
+		kept, stuck, news, err := o.findWithNews(id)
 		if err != nil {
 			return app.Progress{}, err
 		}
@@ -802,7 +822,7 @@ func (o *operations) Progress(ctx context.Context, id string, seen int) (app.Pro
 			return app.Progress{}, app.ErrUnknownOperation
 		}
 		if len(kept.Steps) > seen || kept.Outcome != nil || ctx.Err() != nil {
-			return app.Progress{Steps: kept.Steps, Outcome: kept.Outcome}, nil
+			return app.Progress{Steps: kept.Steps, Stuck: stuck, Outcome: kept.Outcome}, nil
 		}
 		select {
 		case <-news:
@@ -811,19 +831,19 @@ func (o *operations) Progress(ctx context.Context, id string, seen int) (app.Pro
 	}
 }
 
-// findWithNews returns the record of an operation, and what is closed once there is
-// something newer to tell. That never says anything if this process does not carry the
-// operation out.
-func (o *operations) findWithNews(id string) (kept record, news <-chan struct{}, err error) {
+// findWithNews returns the record of an operation, why it does not go on now, if it does not,
+// and what is closed once the record is another one. The last two say nothing if this process
+// does not carry the operation out.
+func (o *operations) findWithNews(id string) (kept record, stuck string, news <-chan struct{}, err error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if kept, err = o.find(id); err != nil {
-		return record{}, nil, err
+		return record{}, "", nil, err
 	}
 	if working, works := o.working[id]; works {
-		news = working.news
+		stuck, news = working.stuck, working.news
 	}
-	return kept, news, nil
+	return kept, stuck, news, nil
 }
 
 func (o *operations) Close(id string) error {

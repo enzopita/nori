@@ -65,31 +65,47 @@ const checkInterval = 500 * time.Millisecond
 // operation, so that nobody knows how it would have ended.
 var ErrInterrupted = errors.New("nori or the machine is stopping, or someone cancelled the operation")
 
+// StuckError means that an operation goes on after an interruption, and could not ask or do
+// something now. It can have stopped the app, which nothing else starts again. So only an
+// answerError ends it, and otherwise it begins again from its notes a while later.
+type StuckError struct {
+	Reason string // for a person
+	err    error
+}
+
+func (e StuckError) Error() string { return "cannot go on now: " + e.err.Error() }
+
+func (e StuckError) Unwrap() error { return e.err }
+
 // operation is an order that this machine carries out, with what that needs besides it.
 type operation struct {
 	apps         *Apps
 	order        app.Order
 	confidential app.Confidential
 	notes        Notes
+	goesOn       bool // after an interruption that came once it was underway
 }
 
 // CarryOut does what an order says, which was checked. It fails only if something
-// interrupted it. Doing the same order again then goes on from what the notes say,
-// or from the beginning if that changes nothing. It leaves nothing of what is
+// interrupted it, or with a StuckError. Doing the same order again then goes on from what the
+// notes say, or from the beginning if that changes nothing. It leaves nothing of what is
 // confidential, which the order needs only to begin.
 func (a *Apps) CarryOut(ctx context.Context, order app.Order, confidential app.Confidential, notes Notes) (app.Outcome, error) {
-	o := &operation{a, order, confidential, notes}
+	made, err := notes.Made()
+	if err != nil {
+		return app.Outcome{}, err
+	}
+	o := &operation{a, order, confidential, notes, made.isUnderway()}
 	if order.Recorded != nil {
 		if err := o.checkRecorded(ctx); err != nil {
-			return outcomeOf(ctx, false, err)
+			return o.outcomeOf(ctx, false, err)
 		}
 	}
 	outcome, err := o.carryOut(ctx)
 	if err != nil || !order.Action.KeepsApp() || !outcome.Applied && order.Recorded == nil {
 		return outcome, err
 	}
-	made, err := notes.Made()
-	if err != nil {
+	if made, err = notes.Made(); err != nil {
 		return app.Outcome{}, err
 	}
 	// What runs after a change that could not go back can be the container of the change.
@@ -168,7 +184,7 @@ func refuseDrift(ctx context.Context, order app.Order) error {
 		return err
 	}
 	if len(drift) > 0 {
-		return app.DriftError{Drift: drift[id]}
+		return answerError{app.DriftError{Drift: drift[id]}}
 	}
 	// To start an app that runs replaces nothing, and an app has to stop whenever someone
 	// wants that.
@@ -186,34 +202,34 @@ func (o *operation) carryOut(ctx context.Context) (app.Outcome, error) {
 		return o.change(ctx)
 	case app.Start:
 		applied, err := o.start(ctx)
-		return outcomeOf(ctx, applied, err)
+		return o.outcomeOf(ctx, applied, err)
 	case app.Stop:
 		applied, err := o.stop(ctx)
-		return outcomeOf(ctx, applied, err)
+		return o.outcomeOf(ctx, applied, err)
 	case app.Restart:
 		applied, err := o.restart(ctx)
-		return outcomeOf(ctx, applied, err)
+		return o.outcomeOf(ctx, applied, err)
 	case app.Run:
 		applied, err := o.runAgain(ctx)
 		if errors.Is(err, errJobStopped) || errors.Is(err, ErrNeverStarted) {
 			return app.Outcome{Result: app.Cancelled, Applied: applied}, nil
 		}
-		return outcomeOf(ctx, applied, err)
+		return o.outcomeOf(ctx, applied, err)
 	case app.Download:
 		return o.downloadAll(ctx)
 	case app.Apply, app.ReplaceSecret:
 		return o.apply(ctx)
 	case app.Remove:
 		applied, err := o.remove(ctx)
-		return outcomeOf(ctx, applied, err)
+		return o.outcomeOf(ctx, applied, err)
 	case app.DeleteVolume:
 		applied, err := o.deleteVolume(ctx)
-		return outcomeOf(ctx, applied, err)
+		return o.outcomeOf(ctx, applied, err)
 	case app.RemoveProject:
 		applied, err := o.removeProject(ctx)
-		return outcomeOf(ctx, applied, err)
+		return o.outcomeOf(ctx, applied, err)
 	default:
-		return outcomeOf(ctx, false, errors.New("the machine does not know the action of the operation"))
+		return o.outcomeOf(ctx, false, errors.New("the machine does not know the action of the operation"))
 	}
 }
 
@@ -237,14 +253,26 @@ func (a *Apps) Undo(ctx context.Context, order app.Order) error {
 
 // outcomeOf is how an action ended that either failed for a reason or worked, unless
 // something interrupted it.
-func outcomeOf(ctx context.Context, applied bool, err error) (app.Outcome, error) {
+func (o *operation) outcomeOf(ctx context.Context, applied bool, err error) (app.Outcome, error) {
 	if err == nil {
 		return app.Outcome{Result: app.Succeeded, Applied: true}, nil
 	}
-	if interrupted(ctx) {
-		return app.Outcome{}, ErrInterrupted
+	if interruption := o.interruptionBy(ctx, err); interruption != nil {
+		return app.Outcome{}, interruption
 	}
 	return app.Outcome{Result: app.Failed, Reason: app.Printable(reasonOf(ctx, err)), Applied: applied}, nil
+}
+
+// interruptionBy returns why a failure does not say yet how the operation ends, or nil if it
+// does. Then the operation leaves everything as it is.
+func (o *operation) interruptionBy(ctx context.Context, failure error) error {
+	if interrupted(ctx) {
+		return ErrInterrupted
+	}
+	if _, isAnswer := errors.AsType[answerError](failure); isAnswer || !o.goesOn {
+		return nil
+	}
+	return StuckError{app.Printable(reasonOf(ctx, failure)), failure}
 }
 
 // interrupted reports whether Nori or the machine is stopping, or someone cancelled the
@@ -278,7 +306,7 @@ func (o *operation) create(ctx context.Context) (app.Outcome, error) {
 				return app.Outcome{}, ErrInterrupted
 			}
 			o.apps.letGoImage(o.order)
-			return outcomeOf(ctx, false, withCleanup(err, o.apps.clear(ctx, o.order)))
+			return o.outcomeOf(ctx, false, withCleanup(err, o.apps.clear(ctx, o.order)))
 		}
 		if made, err = o.notes.Made(); err != nil {
 			return app.Outcome{}, err
@@ -299,7 +327,7 @@ func (o *operation) create(ctx context.Context) (app.Outcome, error) {
 	if o.order.Import != "" && errors.Is(err, ErrNeverStarted) {
 		return createdOnly(made, errImportCancelled.Error()), nil
 	}
-	outcome, interruption := outcomeOf(ctx, true, err)
+	outcome, interruption := o.outcomeOf(ctx, true, err)
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
@@ -576,6 +604,9 @@ func (o *operation) restart(ctx context.Context) (applied bool, err error) {
 		return false, err
 	}
 	if !made.Replaced {
+		if _, err := readUnit(o.order.App.ID); err != nil { // without one, systemd can have nothing to stop
+			return false, err
+		}
 		if err := o.waitForDependencies(ctx); err != nil {
 			return false, err
 		}
@@ -678,7 +709,7 @@ func refuseContainerOfOthers(ctx context.Context, appID string) error {
 	}
 	for _, c := range listed {
 		if c.name() == containerName(appID) && c.appID() == "" {
-			return foreignContainerError{c.name()}
+			return answerError{foreignContainerError{c.name()}}
 		}
 	}
 	return nil

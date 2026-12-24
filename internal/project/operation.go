@@ -615,7 +615,7 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 	}
 	// The agent counts its own steps. If it is from a backup, they can be other ones than the
 	// server has, so what it began has to be heard once in each connection.
-	for seen := 0; ; {
+	for seen, stuck := 0, ""; ; {
 		var progress app.Progress
 		answered := m.insist(ctx, agent, operation, func() (err error) {
 			progress, err = progressOf(ctx, agent, operation, seen)
@@ -624,7 +624,7 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 		if !answered {
 			return
 		}
-		if len(progress.Steps) <= seen && progress.Outcome == nil {
+		if len(progress.Steps) <= seen && progress.Stuck == stuck && progress.Outcome == nil {
 			wait(ctx, shortestInterval)
 			continue
 		}
@@ -633,7 +633,7 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 				return err
 			}
 			if progress.Outcome == nil {
-				return nil
+				return change.Explain(ctx, progress.Stuck)
 			}
 			if progress.Outcome.Result == app.Cancelled && !change.Operation.CancelRequested {
 				return end(ctx, change, app.Outcome{Result: app.Failed, Reason: "the machine says that the operation was cancelled, and nobody asked for that"})
@@ -647,7 +647,7 @@ func (m *Manager) follow(ctx context.Context, agent Agent, operation Operation) 
 			}
 			return
 		}
-		seen = max(seen, len(progress.Steps))
+		seen, stuck = max(seen, len(progress.Steps)), progress.Stuck
 		if credentialLater && slices.Contains(progress.Steps, app.Downloading) {
 			if goesOn, credentialLater = m.letGoOn(ctx, agent, operation); !goesOn {
 				return

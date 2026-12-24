@@ -181,13 +181,13 @@ func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 		return err
 	}
 	if len(lost) > 0 {
-		return lostVolumesError{lost} // one of them can have the same range
+		return answerError{lostVolumesError{lost}} // one of them can have the same range
 	}
 	all := slices.Concat(connected, working, kept)
 	// Starting a unit of Quadlet removes the container that has its name.
 	for _, b := range working {
 		if name := containerName(a.ID); (b.name == name || b.name == name+".container") && b.labels[appLabel] != a.ID {
-			return fmt.Errorf("the machine has %s, which Nori did not create for this app and does not replace", b)
+			return answerError{fmt.Errorf("the machine has %s, which Nori did not create for this app and does not replace", b)}
 		}
 	}
 	var others []string
@@ -197,8 +197,8 @@ func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 		}
 	}
 	if len(others) > 0 {
-		return fmt.Errorf("the machine still has something of another project with the same range of user IDs, which could read what this app writes. "+
-			"Remove it from the machine first: %s", strings.Join(others, ", "))
+		return answerError{fmt.Errorf("the machine still has something of another project with the same range of user IDs, which could read what this app writes. "+
+			"Remove it from the machine first: %s", strings.Join(others, ", "))}
 	}
 	name := networkName(a.Project.ID)
 	for _, n := range connected {
@@ -206,7 +206,7 @@ func reserve(ctx context.Context, a app.App, replacesUnit bool) error {
 			continue
 		}
 		if !n.isolated || n.labels[projectLabel] != a.Project.ID || n.labels[rangeLabel] != strconv.Itoa(a.Project.IDRange) {
-			return fmt.Errorf("the machine has %s, which is not as Nori creates it, so it could connect the app to others", n)
+			return answerError{fmt.Errorf("the machine has %s, which is not as Nori creates it, so it could connect the app to others", n)}
 		}
 		return nil
 	}

@@ -463,6 +463,9 @@ func (s systemd) showApps(properties []string, units ...string) error {
 				if err := s.waitWhile("checks-held"); err != nil {
 					return err
 				}
+				if _, err := os.Stat(s.state("checks-fail")); err == nil {
+					return fmt.Errorf("Failed to get properties of %s.service: Connection timed out", unit)
+				}
 				if s.appState(unit).Active == "inactive" {
 					if err := s.waitWhile("checks-of-stopped-held"); err != nil {
 						return err

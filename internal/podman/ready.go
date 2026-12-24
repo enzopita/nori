@@ -39,7 +39,7 @@ func waitUntilReady(ctx context.Context, appID, timeout string, since time.Time)
 			return err
 		}
 		if now.phase == ended {
-			return fmt.Errorf("the container does not start. %s", whereToLook(appID))
+			return answerError{fmt.Errorf("the container does not start. %s", whereToLook(appID))}
 		}
 		if now.phase == waiting {
 			exitCode = lastExitCode(exitCode, now.exitCode) // systemd forgets it with the next attempt
@@ -56,7 +56,7 @@ func waitUntilReady(ctx context.Context, appID, timeout string, since time.Time)
 		}
 		left := time.Until(check.deadline)
 		if left <= 0 {
-			return check.whyNotReady(now.failures, exitCode)
+			return answerError{check.whyNotReady(now.failures, exitCode)}
 		}
 		if err := wait(ctx, min(left, next)); err != nil {
 			return err

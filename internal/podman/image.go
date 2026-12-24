@@ -49,7 +49,7 @@ func (o *operation) downloadAll(ctx context.Context) (app.Outcome, error) {
 	o.apps.images.getting.RLock()
 	defer o.apps.images.getting.RUnlock()
 	if err := o.notes.Begin(app.Downloading); err != nil {
-		return outcomeOf(ctx, false, err)
+		return o.outcomeOf(ctx, false, err)
 	}
 	exact, ids := map[string]string{}, []string{}
 	for _, name := range o.order.Images {
@@ -59,7 +59,7 @@ func (o *operation) downloadAll(ctx context.Context) (app.Outcome, error) {
 		}
 		got, err := o.apps.downloadFrom(ctx, from)
 		if err != nil {
-			return outcomeOf(ctx, false, err)
+			return o.outcomeOf(ctx, false, err)
 		}
 		exact[name] = got.exact
 		ids = append(ids, got.id)
@@ -67,10 +67,10 @@ func (o *operation) downloadAll(ctx context.Context) (app.Outcome, error) {
 	// Podman downloads also with a damaged database, and then creates none of the apps. If it does
 	// not answer, that says nothing, and the images are there.
 	if err := CheckListing(ctx); causeIn(err) == Damaged {
-		return outcomeOf(ctx, false, err)
+		return o.outcomeOf(ctx, false, err)
 	}
 	if err := o.apps.images.hold(o.order.Import, ids); err != nil {
-		return outcomeOf(ctx, false, err)
+		return o.outcomeOf(ctx, false, err)
 	}
 	return app.Outcome{Result: app.Succeeded, Applied: true, Images: exact}, nil
 }

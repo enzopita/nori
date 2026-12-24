@@ -15,7 +15,7 @@ import (
 )
 
 // errJobStopped is why a job that someone stopped did not end well.
-var errJobStopped = errors.New("someone stopped it before it ended")
+var errJobStopped error = answerError{errors.New("someone stopped it before it ended")}
 
 // runJob runs the container of a job once, and waits until it ends, however long that
 // takes, or until someone stops it. It returns why the job did not end well, if it did
@@ -50,7 +50,7 @@ func (o *operation) runJob(ctx context.Context) error {
 	case made.Stopped:
 		return errJobStopped
 	case made.Failure != "":
-		return errors.New(made.Failure)
+		return answerError{errors.New(made.Failure)}
 	default:
 		return nil
 	}
@@ -123,12 +123,12 @@ func (o *operation) prepareRunAnew(ctx context.Context) error {
 		before, err = o.unitBefore()
 	}
 	if err != nil {
-		if !interrupted(ctx) {
+		if o.interruptionBy(ctx, err) == nil {
 			err = withCleanup(err, clearAgain(ctx, o.order))
 		}
 		return err
 	}
-	if _, err := replaceUnitOfJob(ctx, o.order, before, content, clearAgain); err != nil {
+	if _, err := o.replaceUnitOfJob(ctx, before, content, clearAgain); err != nil {
 		return err
 	}
 	return o.staysFromNowOn()
@@ -178,16 +178,16 @@ func (o *operation) contentOfRunAnew(ctx context.Context) ([]byte, error) {
 // replaceUnitOfJob gives a job that does not run another unit. If it fails, the job gets the
 // one from before again, and clean removes what the new one needs. If the job still has the
 // new one then, all of that stays. Whatever interrupts this leaves everything as it is.
-func replaceUnitOfJob(ctx context.Context, order app.Order, before string, content []byte, clean func(context.Context, app.Order) error) (isAsBefore bool, err error) {
-	err = writeUnit(ctx, order.App.ID, content)
-	if err == nil || interrupted(ctx) {
+func (o *operation) replaceUnitOfJob(ctx context.Context, before string, content []byte, clean func(context.Context, app.Order) error) (isAsBefore bool, err error) {
+	err = writeUnit(ctx, o.order.App.ID, content)
+	if err == nil || o.interruptionBy(ctx, err) != nil {
 		return false, err
 	}
-	err = withCleanup(err, writeUnit(ctx, order.App.ID, []byte(before)))
-	if !hasUnit(order.App.ID, before) {
+	err = withCleanup(err, writeUnit(ctx, o.order.App.ID, []byte(before)))
+	if !hasUnit(o.order.App.ID, before) {
 		return false, err
 	}
-	return true, withCleanup(err, clean(ctx, order))
+	return true, withCleanup(err, clean(ctx, o.order))
 }
 
 // changeJob gives a job that is prepared its new unit, and runs it if the order says so.
@@ -195,7 +195,7 @@ func replaceUnitOfJob(ctx context.Context, order app.Order, before string, conte
 func (o *operation) changeJob(ctx context.Context, made Made) (app.Outcome, error) {
 	if !made.Stays {
 		if isAsBefore, err := o.configureJob(ctx, made); err != nil {
-			outcome, interruption := outcomeOf(ctx, false, err)
+			outcome, interruption := o.outcomeOf(ctx, false, err)
 			if interruption == nil && !isAsBefore {
 				outcome.KeepsVolumes, outcome.DataFolders, outcome.Unrestored = true, made.DataFolders, true
 			}
@@ -209,7 +209,7 @@ func (o *operation) changeJob(ctx context.Context, made Made) (app.Outcome, erro
 	if !o.order.Stopped {
 		err = o.runJob(ctx)
 	}
-	outcome, interruption := outcomeOf(ctx, true, err)
+	outcome, interruption := o.outcomeOf(ctx, true, err)
 	if interruption != nil {
 		return app.Outcome{}, interruption
 	}
@@ -222,7 +222,7 @@ func (o *operation) configureJob(ctx context.Context, made Made) (isAsBefore boo
 	if err := o.notes.Commit(); err != nil {
 		return false, err
 	}
-	if isAsBefore, err := replaceUnitOfJob(ctx, o.order, made.Unit, []byte(made.Next), clearChange); err != nil {
+	if isAsBefore, err := o.replaceUnitOfJob(ctx, made.Unit, []byte(made.Next), clearChange); err != nil {
 		return isAsBefore, err
 	}
 	return false, o.staysFromNowOn()

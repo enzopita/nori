@@ -113,6 +113,10 @@ type Made struct {
 // on with the image that it has.
 func (m Made) isPrepared() bool { return m.Image != "" }
 
+// isUnderway reports whether the operation did all that comes before it changes something that
+// the app has or runs.
+func (m Made) isUnderway() bool { return m.isPrepared() || m.CanStart }
+
 // gaveContainer reports whether the app got another container from the operation, which
 // ended, either the one that it applied or, going back, another one like the one from before.
 // Otherwise, the one from before can still run, as someone changed it meanwhile.
@@ -134,4 +138,4 @@ func (m Made) withImage(outcome app.Outcome) app.Outcome {
 
 // ErrNeverStarted means that someone stopped a job, or cancelled the import that an app is
 // a part of, before its container started.
-var ErrNeverStarted = errors.New("someone stopped it before it began")
+var ErrNeverStarted error = answerError{errors.New("someone stopped it before it began")}

@@ -422,7 +422,7 @@ func marked(unit, operation string) ([]byte, error) {
 		}
 	}
 	if found != 1 {
-		return nil, errors.New("someone changed how its log is marked in the unit of the app, which Nori does not replace")
+		return nil, answerError{errors.New("someone changed how its log is marked in the unit of the app, which Nori does not replace")}
 	}
 	return []byte(strings.Join(lines, "")), nil
 }
@@ -546,7 +546,7 @@ func setStartWithMachine(ctx context.Context, appID string, starts bool) (change
 		return false, nil
 	}
 	if strings.Contains(rest, "\n[Install]") {
-		return false, fmt.Errorf("someone changed when the app starts in its unit %s.container, which Nori does not replace", containerName(appID))
+		return false, answerError{fmt.Errorf("someone changed when the app starts in its unit %s.container, which Nori does not replace", containerName(appID))}
 	}
 	if starts {
 		rest += installSection
@@ -562,7 +562,11 @@ func readUnit(appID string) (string, error) {
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("cannot read the unit of the app: %w", err)
+		err = fmt.Errorf("cannot read the unit of the app: %w", err)
+		if errors.Is(err, os.ErrNotExist) { // someone deleted it
+			err = answerError{err}
+		}
+		return "", err
 	}
 	return string(content), nil
 }
@@ -612,7 +616,7 @@ func unitDirectory() (string, error) {
 // that it stops. Whatever led to one, the unit that the app has is better.
 func writeUnit(ctx context.Context, appID string, content []byte) error {
 	if !strings.Contains("\n"+string(content), "\n[Container]\n") {
-		return errors.New("the unit that Nori would write has no container, so the app keeps the one that it has")
+		return answerError{errors.New("the unit that Nori would write has no container, so the app keeps the one that it has")}
 	}
 	config, err := os.UserConfigDir()
 	if err != nil {

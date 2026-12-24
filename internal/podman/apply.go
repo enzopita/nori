@@ -30,25 +30,25 @@ func (o *operation) apply(ctx context.Context) (app.Outcome, error) {
 			if interrupted(ctx) {
 				return app.Outcome{}, ErrInterrupted
 			}
-			return outcomeOf(ctx, false, withCleanup(err, clearAgain(ctx, o.order)))
+			return o.outcomeOf(ctx, false, withCleanup(err, clearAgain(ctx, o.order)))
 		}
 		if made, err = o.notes.Made(); err != nil {
 			return app.Outcome{}, err
 		}
 	} else if made, err = o.goOn(ctx, made); err != nil {
-		outcome, err := outcomeOf(ctx, false, err)
+		outcome, err := o.outcomeOf(ctx, false, err)
 		outcome.Unrestored = err == nil && o.order.Action == app.ReplaceSecret && made.Installed
 		return outcome, err
 	}
 	if !made.Replaced {
 		if err := o.replaceAll(ctx, made); err != nil {
-			return outcomeOf(ctx, false, err)
+			return o.outcomeOf(ctx, false, err)
 		}
 	}
 	if !o.order.Stopped {
 		err = o.startUnit(ctx, o.order.Document.ReadyTimeout)
 	}
-	outcome, err := outcomeOf(ctx, true, err)
+	outcome, err := o.outcomeOf(ctx, true, err)
 	if err != nil {
 		return app.Outcome{}, err
 	}
@@ -85,7 +85,7 @@ func (o *operation) goOn(ctx context.Context, made Made) (Made, error) {
 		case !made.Installed: // so the one from before is right
 			return made, refuseDrift(ctx, o.order)
 		default:
-			return made, changedMeanwhileError{o.order.App.FullName(), now.phase != ended}
+			return made, answerError{changedMeanwhileError{o.order.App.FullName(), now.phase != ended}}
 		}
 	}
 	changed, err := compareFiles(id, made.Next)
