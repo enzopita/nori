@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/mattn/go-shellwords"
 
 	"github.com/enzopita/nori/internal/app"
 )
@@ -206,99 +207,53 @@ func (s *service) command(key said, value any) {
 
 var errNotWords = errors.New("it is not a command that Compose can split into words")
 
-// letter is a character of a text, or a whole secret, which nothing splits.
+// letter is a character of a text, or a whole secret.
 type letter struct {
-	r        rune // unless it is a secret
-	isSecret bool
-	index    int // of its part
+	r     rune
+	index int // of its part
 }
 
-// words splits a command into words as Compose does. The library does not say where
-// each word came from, so it is done here, and a test compares both.
+// words splits a command into words with the library that Compose has for it. A secret is one
+// character there, so nothing splits it. The library only leaves out quotes, spaces and
+// backslashes, so each character of a word is the next one that is like it.
 func (t Text) words() ([]Text, error) {
+	const aSecret = '\ue000' // for private use, so it means nothing to the library
 	var letters []letter
+	var line strings.Builder
 	for i, p := range t.parts {
+		characters := p.value
 		if p.kind == secretPart {
-			letters = append(letters, letter{isSecret: true, index: i})
-			continue
+			characters = string(aSecret)
 		}
-		for _, r := range p.value {
-			letters = append(letters, letter{r: r, index: i})
+		for _, r := range characters {
+			letters = append(letters, letter{r, i})
+			line.WriteRune(r)
 		}
 	}
-	var (
-		words                                             []Text
-		word                                              []letter
-		started                                           bool // whether there is a word, which can be empty
-		escaped, inSingle, inDouble, inBacktick, inDollar bool
-	)
-scan:
-	for _, l := range letters {
-		isQuoted := inSingle || inDouble || inBacktick || inDollar
-		switch {
-		case escaped:
-			escaped = false
-		case l.r == '\\' && !inSingle:
-			escaped = true
-			continue
-		case l.r == ' ', l.r == '\t', l.r == '\r', l.r == '\n':
-			if isQuoted {
-				word = append(word, l)
-			} else if started {
-				words = append(words, t.textOf(word))
-				word, started = nil, false
-			}
-			continue
-		case l.r == '`' && !inSingle && !inDouble && !inDollar:
-			inBacktick = !inBacktick
-		case l.r == ')' && !inSingle && !inDouble && !inBacktick:
-			inDollar = !inDollar
-		case l.r == '(' && !inSingle && !inDouble && !inBacktick:
-			if inDollar || len(word) == 0 || word[len(word)-1].r != '$' {
-				return nil, errNotWords
-			}
-			inDollar = true
-		case l.r == '"' && !inSingle && !inDollar:
-			started = started || inDouble
-			inDouble = !inDouble
-			continue
-		case l.r == '\'' && !inDouble && !inDollar:
-			started = started || inSingle
-			inSingle = !inSingle
-			continue
-		case (l.r == ';' || l.r == '&' || l.r == '|' || l.r == '<' || l.r == '>') && !isQuoted:
-			if l.r == '>' && len(word) > 0 && isDigit(word[0].r) {
-				started = false // 2> is where errors go, and not a word
-			}
-			break scan // Compose ignores the rest
-		}
-		word, started = append(word, l), true
-	}
-	if escaped || inSingle || inDouble || inBacktick || inDollar {
+	split, err := shellwords.Parse(line.String())
+	if err != nil {
 		return nil, errNotWords
 	}
-	if started {
-		words = append(words, t.textOf(word))
+	words := make([]Text, 0, len(split))
+	for _, word := range split {
+		var parts []part
+		last := -1
+		for _, r := range word {
+			at := slices.IndexFunc(letters, func(l letter) bool { return l.r == r })
+			from := t.parts[letters[at].index]
+			if from.kind != secretPart {
+				from.value = string(r)
+			}
+			if letters[at].index == last && from.kind != secretPart {
+				parts[len(parts)-1].value += from.value
+			} else {
+				parts = append(parts, from)
+			}
+			last, letters = letters[at].index, letters[at+1:]
+		}
+		words = append(words, Text{parts})
 	}
 	return words, nil
-}
-
-// textOf returns the text that some letters of t make.
-func (t Text) textOf(letters []letter) Text {
-	var parts []part
-	for i, l := range letters {
-		if l.isSecret {
-			parts = append(parts, t.parts[l.index])
-			continue
-		}
-		if i == 0 || letters[i-1].index != l.index {
-			from := t.parts[l.index]
-			from.value = ""
-			parts = append(parts, from)
-		}
-		parts[len(parts)-1].value += string(l.r)
-	}
-	return Text{parts}
 }
 
 func (s *service) healthCheck(key said, value any) {
