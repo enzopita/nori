@@ -96,9 +96,10 @@ func (a *Apps) downloadFrom(ctx context.Context, from source) (image, error) {
 }
 
 // downloadAttempts is how many times Nori downloads an image, if each time it cannot tell which
-// digest the registry gave. Of downloads of the same image that began together, none needed more
-// than two in 82 of them, with Podman 5.4 and 6.2.
-const downloadAttempts = 3
+// digest the registry gave. With 8 downloads of one image at once, from two registries, 134 of 176
+// needed one attempt, 38 two and 4 three, and one more failed after three, with Podman 5.4 and
+// 6.1. Another attempt asks the registry again, and downloads no layer that the machine has.
+const downloadAttempts = 8
 
 // getImage does what downloadFrom does, but fails if what the machine had of the image
 // already is damaged, because Podman takes that as it is.
@@ -151,7 +152,7 @@ func (a *Apps) pullAndName(ctx context.Context, from source, before map[string]l
 		got.exact = from.image
 		return got, nil
 	}
-	got.exact, err = a.exactName(ctx, id, from.image, had)
+	got.exact, err = exactName(ctx, id, from.image)
 	if err != nil {
 		return image{}, err
 	}
@@ -177,66 +178,27 @@ func (a *Apps) pullAndName(ctx context.Context, from source, before map[string]l
 	return got, nil
 }
 
-// exactName returns the exact name of an image that Podman has just downloaded with a tag. The
-// machine had the image before as had says, or did not have it.
+// exactName returns the exact name of an image that Podman has just downloaded with a tag, which
+// has the digest of the manifest for this architecture, also if the tag has an index of several.
 //
 // Two registries can have the same image with different digests, and Podman does not say which
 // one gave which digest. By the ID of the image, it says the first digest that the image ever
 // had. By a name, it says the one of the manifest that came last, even if that came with another
-// name. And it says that each repository of the image has all of its digests. So this is right
-// unless another download of the same image ended meanwhile, and then the registry does not
-// have the digest.
-//
-// An image for several architectures has an index, and a manifest for each of them. An app keeps
-// the digest of the index, which is the one that its tag has, if it is sure that the registry has
-// it: it came with this download, or with an earlier one that brought the same manifest. Two
-// indexes can have the same manifest, and Podman does not say which one came. So once the image
-// has another digest that can be of an index, the app keeps the manifest, which came for sure.
-func (a *Apps) exactName(ctx context.Context, id, tagged string, had listedImage) (string, error) {
+// name. So this is right unless another download of the same image ended meanwhile, and then the
+// registry does not have the digest.
+func exactName(ctx context.Context, id, tagged string) (string, error) {
 	now, err := inspect(ctx, tagged)
 	if err != nil {
 		return "", err
 	}
-	manifest, err := app.ExactImage(tagged, now.Digest)
+	exact, err := app.ExactImage(tagged, now.Digest)
 	if err != nil {
 		return "", err
 	}
 	if now.ID != id { // the tag moved, and another download took it
-		return "", unsettledError{tagged, manifest, source{image: tagged}.registry()}
+		return "", unsettledError{tagged, exact, source{image: tagged}.registry()}
 	}
-	indexes, err := a.images.addIndex(id, manifest, "")
-	if err != nil {
-		return "", err
-	}
-	repository, _, _ := strings.Cut(manifest, "@")
-	possible := slices.DeleteFunc(now.RepoDigests, func(name string) bool {
-		of, _, _ := strings.Cut(name, "@")
-		return of != repository || isManifest(indexes, name)
-	})
-	if len(possible) != 1 {
-		return manifest, nil
-	}
-	index := possible[0]
-	if _, digest, _ := strings.Cut(index, "@"); !had.mayHaveDigest(digest) {
-		_, err := a.images.addIndex(id, manifest, index)
-		return index, err
-	}
-	if indexes[manifest] == index && slices.Contains(had.Names, index) {
-		return index, nil
-	}
-	return manifest, nil
-}
-
-// isManifest reports whether the digest in an exact name is of a manifest that came with a tag,
-// from any registry, as downloaded.Indexes says.
-func isManifest(indexes map[string]string, name string) bool {
-	_, digest, _ := strings.Cut(name, "@")
-	for manifest := range indexes {
-		if strings.HasSuffix(manifest, "@"+digest) {
-			return true
-		}
-	}
-	return false
+	return exact, nil
 }
 
 // unsettledError means that a registry does not have the digest that Podman says of an image
@@ -347,11 +309,10 @@ func isSame(ctx context.Context, got image, exact string) bool {
 
 // inspected is what Podman says of an image.
 type inspected struct {
-	ID           string   `json:"Id"`
-	Digest       string   `json:"Digest"`      // depends on how Podman was asked: see exactName
-	RepoDigests  []string `json:"RepoDigests"` // each repository of the image with each of its digests
-	OS           string   `json:"Os"`
-	Architecture string   `json:"Architecture"`
+	ID           string `json:"Id"`
+	Digest       string `json:"Digest"` // depends on how Podman was asked: see exactName
+	OS           string `json:"Os"`
+	Architecture string `json:"Architecture"`
 	Config       struct {
 		Entrypoint []string            `json:"Entrypoint"`
 		Command    []string            `json:"Cmd"`

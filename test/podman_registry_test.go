@@ -317,11 +317,8 @@ func TestPodmanAppsKeepTheDigestThatTheirRegistryHas(t *testing.T) {
 			for name, registry := range map[string]*registry{"public": public, "private": private} {
 				created := readJSON[app](admin, "app", "show", "blog/"+name)
 				_, digest, _ := strings.Cut(created.Image, "@")
-				if !registry.published(digest) {
-					t.Errorf("the %s registry does not have the image of its app, %s", name, created.Image)
-				}
-				if test.waits && digest != digests[name] {
-					t.Errorf("the app of the %s registry has the digest %s, want the one of its tag, %s", name, digest, digests[name])
+				if digest != digests[name] {
+					t.Errorf("the app of the %s registry has the digest %s, want %s", name, digest, digests[name])
 				}
 				registry.push("1", serving("moved"))
 				apps[name] = created

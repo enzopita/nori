@@ -417,11 +417,24 @@ func (r *registry) published(digest string) bool {
 	return strings.HasPrefix(digest, "sha256:") && r.manifests[digest] != nil
 }
 
-// digestOf returns the digest that a tag has.
+// digestOf returns the digest of the version of an image that a tag has, also if the tag has an
+// index with that version.
 func (r *registry) digestOf(tag string) string {
+	r.m.t.Helper()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return digestOf(r.manifests[tag])
+	if r.types[tag] != indexType {
+		return digestOf(r.manifests[tag])
+	}
+	var index struct {
+		Manifests []struct {
+			Digest string `json:"digest"`
+		} `json:"manifests"`
+	}
+	if err := json.Unmarshal(r.manifests[tag], &index); err != nil {
+		r.m.t.Fatal(err)
+	}
+	return index.Manifests[0].Digest
 }
 
 // push adds an image with a tag, and returns the name that a person writes.

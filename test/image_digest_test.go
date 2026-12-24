@@ -141,9 +141,9 @@ func TestDownloadThatComesBetweenDoesNotChangeTheDigestOfAnApp(t *testing.T) {
 		private, public string // versions that the tags have
 		asked           []string
 	}{
-		"with one digest":                   {version2, version1, []string{":1", "@" + version2}},
+		"with one digest":                   {version2, version1, []string{":1", "@" + version1, ":1", "@" + version2}},
 		"with an index":                     {version2, indexOfPublic, []string{":1", "@" + version1, ":1", "@" + version2}},
-		"with the same digest and an index": {version1, indexOfPublic, []string{":1", "@" + indexOfPublic, ":1", "@" + version1}},
+		"with the same digest and an index": {version1, indexOfPublic, []string{":1", "@" + version1}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -174,25 +174,25 @@ func TestRegistryThatGivesNothingByItsDigestIsAskedAFewTimes(t *testing.T) {
 	r := admin.createApp("blog/web", "--image", "nginx:1.29", "--json")
 	checkFailure(t, r, "failed", "the app blog/web was not created",
 		"the registry docker.io gives the image docker.io/library/nginx:1.29, but not by its digest, as "+publicExact)
-	if got := len(web.askedOfRegistries()); got != 6 {
-		t.Errorf("Podman was asked %d times, want 6: %q", got, strings.Join(web.askedOfRegistries(), ", "))
+	const attempts = 8 // each one asks for the tag and for its digest
+	if got := len(web.askedOfRegistries()); got != 2*attempts {
+		t.Errorf("Podman was asked %d times, want %d: %q", got, 2*attempts, strings.Join(web.askedOfRegistries(), ", "))
 	}
 }
 
-func TestAppKeepsTheIndexOfAnImageForSeveralArchitectures(t *testing.T) {
+func TestAppsKeepTheVersionForTheirArchitecture(t *testing.T) {
 	t.Parallel()
 	admin, web := startServerWithCopies(t)
 	web.hasIndex(indexOfPublic)
 	web.givesCopies(version2, indexOfPublic)
-	exact := publicImage + "@" + indexOfPublic
 
 	admin.createdApp("blog/first")
 	admin.createdApp("blog/private", "--image", privateImage+":1") // whose manifest Podman then says of both
 	admin.createdApp("blog/second")
-	admin.checkImage("blog/first", exact)
+	admin.checkImage("blog/first", publicExact)
 	admin.checkImage("blog/private", privateExact)
-	admin.checkImage("blog/second", exact)
-	want := []string{publicImage + ":1.29", exact, privateImage + ":1", privateExact, publicImage + ":1.29"}
+	admin.checkImage("blog/second", publicExact)
+	want := []string{publicImage + ":1.29", publicExact, privateImage + ":1", privateExact, publicImage + ":1.29"}
 	if got := web.askedOfRegistries(); !slices.Equal(got, want) {
 		t.Errorf("Podman was asked for %q, want %q", got, want)
 	}
@@ -201,7 +201,7 @@ func TestAppKeepsTheIndexOfAnImageForSeveralArchitectures(t *testing.T) {
 
 // Somebody can copy only the version for one architecture, which then has the same digest in
 // both registries, and the private one does not have the index.
-func TestAppDoesNotKeepAnIndexThatOnlyAnotherRegistryHas(t *testing.T) {
+func TestAppKeepsWhatItsRegistryHasIfOnlyAnotherOneHasTheIndex(t *testing.T) {
 	t.Parallel()
 	admin, web := startServerWithCopies(t)
 	web.hasIndex(indexOfPublic)
